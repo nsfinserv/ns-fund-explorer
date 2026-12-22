@@ -1,6 +1,6 @@
 {
  "_about": "Where each fund house publishes its monthly portfolio. Found on AMFI's Portfolio Disclosure page (amfiindia.com/online-center/portfolio-disclosure). 'include' and 'exclude' are optional extra regex filters on the file link; 'checked' means the robot's method was confirmed by hand on that date. Optional per fund house: 'steps' done like a visitor before collecting links - {'click': 'text'}, {'choose': {'field': 'dropdown label', 'option': '{Month}'}}, {'wait': ms}; words {Month} {Mon} {YYYY} {MM} mean last month.",
- "exclude_default": "\\ba?aum\\b|category ?wise|complaint|proxy|grievance|fortnight|mid[- ]?month|half[- ]?year|semi[- ]?annual|factsheet|fact[- ]sheet|fundamentals|risk[- ]?parameter|riskometer|risk[- ]?o[- ]?meter|annual[- ]report|\\bter\\b|scheme[- ]performance|\\bsid\\b|\\bkim\\b|\\bsai\\b|notice|addendum|overlap|stress[- ]test|scheme[- ]information|dividend[- ]history|idcw[- ]history|financials|brsr|voting|commission|unclaimed|nav[- ]history|debt[- ]schemes?[- ]portfolio",
+ "exclude_default": "\\ba?aum\\b|category ?wise|complaint|proxy|grievance|fortnight|mid[- ]?month|half[- ]?year|semi[- ]?annual|factsheet|fact[- ]sheet|fundamentals|risk[- ]?parameter|riskometer|risk[- ]?o[- ]?meter|annual[- ]report|\\bter\\b|scheme[- ]performance|\\bsid\\b|\\bkim\\b|\\bsai\\b|notice|addendum|overlap|stress[- ]test|scheme[- ]information|dividend[- ]history|idcw[- ]history|financials|brsr|voting|commission|unclaimed|nav[- ]history|debt[- ]schemes?[- ]portfolio|dashboard|top[- ]?(10|ten)|information[- ]ratio|empanel|constituent",
  "amcs": [
   {
    "mf_id": "62",
@@ -272,7 +272,8 @@
    "mf_id": "41",
    "name": "Quantum Mutual Fund",
    "slug": "quantum",
-   "url": "https://www.quantumamc.com/portfolio/combined/-1/1/0/0"
+   "url": "https://www.quantumamc.com/portfolio/combined/-1/1/0/0",
+   "include": "all funds"
   },
   {
    "mf_id": "74",

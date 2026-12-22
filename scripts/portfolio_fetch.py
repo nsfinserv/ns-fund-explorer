@@ -36,7 +36,7 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like
       "Chrome/130.0 Safari/537.36")
 
 MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
-MON_RE = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+MON_RE = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov[a-z]*|dec(?:em[a-z]*)?)"
 
 
 def log(m):
@@ -133,8 +133,17 @@ HARVEST_JS = r"""
 async () => {
   const FILE = /\.(xlsx|xlsm|xls|xlsb|zip)(\?|#|$)/i;
   const out = [];
+  const tx = e => (e.textContent || '').trim().replace(/\s+/g, ' ');
   for (const a of document.querySelectorAll('a[href]')) {
-    if (FILE.test(a.href)) out.push([a.href, (a.textContent || a.title || '').trim().replace(/\s+/g, ' ').slice(0, 160)]);
+    if (!FILE.test(a.href)) continue;
+    let t = tx(a) || a.title || '', p = a;
+    // "Download" says nothing: use the words of the row it sits in, as long as the row holds this one file only
+    while (t.length < 14 && (p = p.parentElement) && p !== document.body) {
+      if ([...p.querySelectorAll('a[href]')].filter(x => FILE.test(x.href)).some(x => x.href !== a.href)) break;
+      if (tx(p).length > 260) break;
+      if (tx(p).length > t.length) t = tx(p);
+    }
+    out.push([a.href, t.slice(0, 200)]);
   }
   if (!out.length) {
     const caught = [];
@@ -164,7 +173,7 @@ STOP_LEFT = set("\"'<>|()\n\t`=,;")
 
 
 def links_in_text(body: str, base: str) -> list[tuple[str, str]]:
-    t = body.replace("\\/", "/").replace("\\u002F", "/").replace("\\u0026", "&").replace("&amp;", "&").replace('\\"', '"')
+    t = body.replace("\\/", "/").replace("\\u002F", "/").replace("\\u0026", "&").replace("\\u0027", "'").replace("&amp;", "&").replace('\\"', '"')
     out = []
     for m in EXT_IN_TEXT.finditer(t):
         a = m.start()
@@ -432,7 +441,7 @@ def run(diagnose: bool = False, only: str | None = None):
     state = load_state()
     todo = CFG["amcs"] if diagnose else pending(state)
     if only:
-        todo = [a for a in CFG["amcs"] if only.lower() in (a["slug"] + " " + a["name"]).lower()]
+        todo = [a for a in CFG["amcs"] if any(w.strip().lower() in (a["slug"] + " " + a["name"]).lower() for w in only.split(","))]
     if os.environ.get("PF_SHARD"):                      # "2/4": this machine takes every 4th fund house
         a, b = map(int, os.environ["PF_SHARD"].split("/"))
         todo = todo[a - 1::b]
@@ -468,7 +477,10 @@ def run(diagnose: bool = False, only: str | None = None):
                     for u, t in [c for c in cands if re.search("portf|month", unquote(c[0]) + c[1], re.I)][:5] or cands[:3]:
                         log(f"     link: {unquote(u)[:170]}  [{t[:110]}]")
                     try:
-                        log("     page: " + re.sub(r"\s+", " ", page.inner_text("body"))[:600])
+                        body = re.sub(r"\s+", " ", page.inner_text("body"))
+                        log("     page: " + body[:300])
+                        near = [body[max(0, m.start() - 160): m.start() + 340] for m in re.finditer(r"monthly|nov(ember)?\W+(20)?26|select (month|year)|portfolio", body[200:], re.I)]
+                        log("     near: " + " ## ".join(near[k] for k in range(0, len(near), max(1, len(near) // 4)))[:2600])
                         log("     lists: " + str(page.evaluate("()=>[...document.querySelectorAll('select')].slice(0,6).map(s=>[...s.options].slice(0,5).map(o=>o.textContent.trim().slice(0,30)))"))[:400])
                         log("     opens: " + str([x[1:] for x in page.evaluate(CLICKABLE_JS, "portfolio|download|disclosure")])[:900])
                     except Exception as e:  # noqa: BLE001
