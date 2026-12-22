@@ -29,6 +29,7 @@ RAW_DIR = ROOT / "data" / "raw" / "portfolios"
 INBOX = ROOT / "portfolios" / "inbox"
 STORE = ROOT / "data" / "store" / "portfolios"
 
+PARSER = "v3"            # change this when the reader is improved: every saved file is then read again
 EXCEL = (".xlsx", ".xlsm", ".xls", ".xlsb", ".ods")
 
 # ------------------------------------------------------------------ reading cells
@@ -561,7 +562,7 @@ def month_of(schemes: list[dict], fallback: str | None) -> str | None:
 def parse_all() -> int:
     """data/raw/portfolios/<amc>/<YYYY-MM>/* and portfolios/inbox/** -> data/store/portfolios/<YYYY-MM>/<amc>.json"""
     STORE.mkdir(parents=True, exist_ok=True)
-    for d in [p for p in STORE.iterdir() if p.is_dir() and not real_month(p.name)]:   # misdated leftovers
+    for d in [p for p in STORE.iterdir() if p.is_dir() and (not real_month(p.name) or months_between(p.name, dt.date.today().strftime("%Y-%m")) > 14)]:   # misdated leftovers
         for f in d.iterdir():
             f.unlink()
         d.rmdir()
@@ -572,13 +573,13 @@ def parse_all() -> int:
             for mdir in sorted(p for p in amc_dir.iterdir() if p.is_dir()):
                 marker = mdir / "_parsed.txt"
                 stamp = max((f.stat().st_mtime for f in mdir.rglob("*") if f.is_file() and f != marker), default=0)
-                if marker.exists() and marker.stat().st_mtime >= stamp:
+                if marker.exists() and marker.stat().st_mtime >= stamp and marker.read_text() == PARSER:
                     continue
                 schemes = []
                 for f in sorted(mdir.iterdir()):
                     if f.is_file() and f != marker:
                         schemes += parse_file(f)
-                marker.write_text(mdir.name)
+                marker.write_text(PARSER)
                 meta = json.loads((mdir / "_source.json").read_text()) if (mdir / "_source.json").exists() else {}
                 groups = {}
                 for x in schemes:                  # each scheme's own "as on" date decides its month
