@@ -74,7 +74,19 @@
    "mf_id": "48",
    "name": "Bandhan Mutual Fund",
    "slug": "bandhan",
-   "url": "https://bandhanmutual.com/downloads/disclosures"
+   "url": "https://bandhanmutual.com/statutory-disclosures/scheme-portfolios/monthly-half-yearly",
+   "steps": [
+    {
+     "wait": 5000
+    },
+    {
+     "each": "button.w-full.flex.justify-between",
+     "nth": 2,
+     "options": "[role=option], ul li:has-text('Bandhan')",
+     "skip": "fixed term|series \\d|\\betf\\b",
+     "file": "a:has-text('{Month} {YYYY}'), div.cursor-pointer:has-text('{Month} {YYYY}')"
+    }
+   ]
   },
   {
    "mf_id": "46",
@@ -172,13 +184,37 @@
    "mf_id": "70",
    "name": "ITI Mutual Fund",
    "slug": "iti",
-   "url": "https://www.itiamc.com/statuory-disclosure"
+   "url": "https://www.itiamc.com/statuory-disclosure?type=Portfolio%20Disclosures",
+   "steps": [
+    {
+     "wait": 4000
+    },
+    {
+     "catch": ".file-list-section:has(.file-list-section--name:has-text('Monthly Portfolio')):has-text('{Month} {YYYY}') file-download a",
+     "max": 3
+    }
+   ]
   },
   {
    "mf_id": "82",
    "name": "Jio BlackRock Mutual Fund",
    "slug": "jio-blackrock",
-   "url": "https://www.jioblackrockamc.com/statutory-disclosure/disclosures/monthly-portfolio-disclosure"
+   "url": "https://www.jioblackrockamc.com/statutory-disclosure/disclosures/monthly-portfolio-disclosure",
+   "steps": [
+    {
+     "css_click": ".ant-select",
+     "nth": 1,
+     "wait": 1500
+    },
+    {
+     "css_click": ".ant-select-item-option[title='{Month}']",
+     "wait": 3500
+    },
+    {
+     "catch": "main a:has-text('Download'), main button:has-text('Download'), [class*=document] button, main svg[class*=download]",
+     "max": 60
+    }
+   ]
   },
   {
    "mf_id": "16",
@@ -197,7 +233,31 @@
    "mf_id": "18",
    "name": "LIC Mutual Fund",
    "slug": "lic",
-   "url": "https://www.licmf.com/downloads/monthly-portfolio"
+   "url": "https://www.licmf.com/downloads/monthly-portfolio",
+   "steps": [
+    {
+     "css_click": "a.consolidated-tab"
+    },
+    {
+     "css_select": "select.consolidated_type",
+     "option": "^monthly",
+     "wait": 2500
+    },
+    {
+     "css_select": "select.consolidated_year",
+     "option": "^{YYYY}$|{YYYY}-",
+     "wait": 2500
+    },
+    {
+     "css_select": "select.consolidated_month",
+     "option": "^{Mon}",
+     "wait": 1500
+    },
+    {
+     "css_click": ".consolidated-submit-btn",
+     "wait": 3500
+    }
+   ]
   },
   {
    "mf_id": "69",
@@ -266,7 +326,17 @@
    "mf_id": "13",
    "name": "quant Mutual Fund",
    "slug": "quant",
-   "url": "https://quantmutual.com/statutory-disclosures"
+   "url": "https://quantmutual.com/statutory-disclosures",
+   "steps": [
+    {
+     "css_click": "div.statutory.disclouser:has(h2:text-is('MONTHLY PORTFOLIO'))",
+     "wait": 2500
+    },
+    {
+     "css_click": ".accord-opns li.yearurl:visible",
+     "wait": 3500
+    }
+   ]
   },
   {
    "mf_id": "41",
@@ -310,7 +380,19 @@
    "mf_id": "26",
    "name": "Taurus Mutual Fund",
    "slug": "taurus",
-   "url": "https://taurusmutualfund.com/monthly-portfolio"
+   "url": "https://taurusmutualfund.com/monthly-portfolio",
+   "steps": [
+    {
+     "css_select": "select[name=field_monthly_portfolio_target_id]",
+     "option": "^{YYYY}$",
+     "wait": 3000
+    },
+    {
+     "css_select": "select[name=field_month_target_id]",
+     "option": "^{Month}$",
+     "wait": 3500
+    }
+   ]
   },
   {
    "mf_id": "72",
@@ -322,7 +404,8 @@
    "mf_id": "79",
    "name": "Unifi Mutual Fund",
    "slug": "unifi",
-   "url": "https://unifimf.com/statutorydocuments/#monthly-portfolio-disclosure"
+   "url": "https://unifimf.com/statutorydocuments/#monthly-portfolio-disclosure",
+   "include": "/MP-"
   },
   {
    "mf_id": "61",
@@ -335,7 +418,24 @@
    "name": "UTI Mutual Fund",
    "slug": "uti",
    "url": "https://www.utimf.com/downloads/consolidate-all-portfolio-disclosure",
-   "note": "Page needs a year and month picked before it shows the file; use the inbox folder if the robot cannot get it."
+   "note": "Page needs a year and month picked before it shows the file; use the inbox folder if the robot cannot get it.",
+   "steps": [
+    {
+     "pick": "input[placeholder='Select Year']",
+     "option": "(FY )?{YYYY}(-\\d+)?"
+    },
+    {
+     "pick": "input[role=combobox][placeholder^='select']",
+     "option": "{Month}"
+    },
+    {
+     "catch": "button:has-text('Get Portfolio')"
+    },
+    {
+     "catch": ".dofa-scheme-files-container a, .dofa-scheme-files-container button, .dofa-scheme-files-container img",
+     "max": 4
+    }
+   ]
   },
   {
    "mf_id": "83",

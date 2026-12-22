@@ -22,6 +22,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import unquote, urljoin, urlparse
@@ -199,8 +200,23 @@ class Watcher:
         self.links: list[tuple[str, str]] = []
         self.downloads: list[str] = []
         self.status = None
-        page.on("download", lambda d: (self.downloads.append(d.url), d.cancel()))
+        self.caught: list[tuple[str, str]] = []
+        self.keep: str | None = None
+        page.on("download", self.got_file)
         page.on("response", self.seen)
+
+    def got_file(self, d):
+        if not self.keep:
+            self.downloads.append(d.url)
+            d.cancel()
+            return
+        TMP.mkdir(parents=True, exist_ok=True)
+        f = TMP / (f"{len(list(TMP.iterdir())):04d}_" + re.sub(r"[^\w.\- ]+", "_", d.suggested_filename or "file.xlsx"))
+        try:
+            d.save_as(f)
+            self.caught.append((f.as_uri(), self.keep + " " + (d.suggested_filename or "")))
+        except Exception as e:  # noqa: BLE001
+            log(f"    download failed: {str(e)[:100]}")
 
     def seen(self, resp):
         try:
@@ -263,12 +279,12 @@ def choose_dates(page) -> list[str]:
     y, m = map(int, expected_month().split("-"))
     full = dt.date(y, m, 1).strftime("%B")
     for frame in page.frames:
-        try:
-            sels = frame.query_selector_all("select")
-        except Exception:  # noqa: BLE001
-            continue
         for rx in (rf"^\s*(fy)?\s*({y}\s*-\s*{y + 1}|{y}\s*-\s*{str(y + 1)[2:]}|{y})\s*$" if m > 3 else rf"^\s*{y}\s*$",
                    r"month(ly|[- ]end)?\s*portfolio", rf"^\s*({full}|{full[:3]})\b[\s,'-]*({y})?\s*$"):
+            try:
+                sels = frame.query_selector_all("select")
+            except Exception:  # noqa: BLE001
+                break
             for s in sels:
                 try:
                     opts = s.evaluate("e=>[...e.options].map(o=>o.textContent.trim())")
@@ -291,11 +307,86 @@ def choose_dates(page) -> list[str]:
     return did
 
 
-def run_steps(page, steps: list[dict]) -> list[str]:
+TMP = Path(tempfile.gettempdir()) / "pf"
+
+
+def click_and_catch(page, loc, label: str, w) -> int:
+    """Click something that starts a download or opens the file in a new window, and keep what comes."""
+    n0 = len(w.caught)
+    pops = []
+    on_pop = lambda pg: pops.append(pg)  # noqa: E731
+    page.context.on("page", on_pop)
+    w.keep = label
+    try:
+        loc.click(timeout=6000)
+        for _ in range(24):
+            page.wait_for_timeout(500)
+            if len(w.caught) > n0 or pops:
+                break
+        for pg in pops:
+            try:
+                pg.wait_for_load_state("commit", timeout=8000)
+            except Exception:  # noqa: BLE001
+                pass
+            if pg.url.startswith("http"):
+                w.caught.append((pg.url, label))
+            pg.close()
+    finally:
+        w.keep = None
+        page.context.remove_listener("page", on_pop)
+    return len(w.caught) - n0
+
+
+def run_steps(page, steps: list[dict], w) -> list[str]:
     did = []
     for st in steps:
         try:
-            if "goto" in st:
+            if "css_click" in st:
+                page.locator(words(st["css_click"])).nth(st.get("nth", 0)).click(timeout=8000)
+            elif "css_select" in st:
+                opt = re.compile(words(st["option"]), re.I)
+                sel = page.locator(st["css_select"]).first
+                hit = next(o for o in sel.evaluate("e=>[...e.options].map(o=>o.textContent.trim())") if opt.search(o))
+                sel.select_option(label=hit, timeout=5000)
+            elif "pick" in st:                              # a drawn list: open it, then click the option
+                page.locator(st["pick"]).nth(st.get("nth", 0)).click(timeout=8000)
+                page.wait_for_timeout(1200)
+                o = page.get_by_text(re.compile(r"^\s*" + words(st["option"]) + r"\s*$", re.I))
+                vis = [o.nth(i) for i in range(o.count()) if o.nth(i).is_visible()]
+                vis[-1].click(timeout=5000)
+            elif "catch" in st:                             # click it and keep the file it gives
+                loc = page.locator(words(st["catch"]))
+                n = sum(click_and_catch(page, loc.nth(i), words(st.get("label", "monthly portfolio {Month} {YYYY}")), w)
+                        for i in range(min(loc.count(), st.get("max", 60))))
+                did.append(f"caught {n} of {loc.count()}")
+            elif "each" in st:                              # one scheme at a time from a drawn list
+                btn = page.locator(st["each"]).nth(st.get("nth", 0))
+                btn.click(timeout=8000)
+                page.wait_for_timeout(1500)
+                names = [t.strip() for t in page.locator(st["options"]).all_inner_texts() if t.strip()]
+                names = [n for n in dict.fromkeys(names) if not re.search(st.get("skip", "$^"), n, re.I)]
+                page.keyboard.press("Escape")
+                got = 0
+                for name in names[:200]:
+                    try:
+                        if not page.locator(st["options"]).first.is_visible():
+                            btn.click(timeout=5000)
+                            page.wait_for_timeout(500)
+                        page.locator(st["options"]).filter(has_text=re.compile(r"^\s*" + re.escape(name) + r"\s*$")).first.click(timeout=5000)
+                        page.wait_for_timeout(st.get("pause", 1500))
+                        a = page.locator(words(st["file"]))
+                        for i in range(min(a.count(), 2)):
+                            href = a.nth(i).get_attribute("href") or ""
+                            if FILE_RE.search(href):
+                                w.caught.append((urljoin(page.url, href), f"monthly portfolio {name} " + words("{Month} {YYYY}")))
+                                got += 1
+                            else:
+                                got += click_and_catch(page, a.nth(i), f"monthly portfolio {name} " + words("{Month} {YYYY}"), w)
+                    except Exception as e:  # noqa: BLE001
+                        if got == 0 and name == names[0]:
+                            did.append(f"first scheme failed: {str(e)[:90]}")
+                did.append(f"{got} files for {len(names)} schemes")
+            elif "goto" in st:
                 page.goto(words(st["goto"]), wait_until="domcontentloaded", timeout=60000)
             elif "click" in st:
                 rx = re.compile(words(st["click"]), re.I)
@@ -335,6 +426,10 @@ def collect(page, w: Watcher) -> list[tuple[str, str]]:
         pass
     found += [(u, "") for u in w.downloads] + w.links
     seen, out = set(), []
+    for u, t in w.caught:                          # files already in hand, or opened in a new window
+        if u not in seen:
+            seen.add(u)
+            out.append((u, t))
     for u, t in found:
         if FILE_RE.search(u) and u.startswith("http") and u not in seen:
             seen.add(u)
@@ -356,7 +451,7 @@ def harvest(page, amc: dict, notes: list | None = None) -> list[tuple[str, str]]
         notes.append("site refuses robots")
         return []
     if amc.get("steps"):
-        notes += run_steps(page, amc["steps"])
+        notes += run_steps(page, amc["steps"], w)
     found = collect(page, w)
     if exp in pick(found, amc) or amc.get("steps"):
         return found
@@ -399,6 +494,11 @@ def looks_like_sheet(b: bytes) -> bool:
 
 
 def download(ctx, url: str, referer: str, dest: Path) -> bool:
+    if url.startswith("file:"):
+        body = Path(unquote(urlparse(url).path)).read_bytes()
+        if looks_like_sheet(body):
+            dest.write_bytes(body)
+        return looks_like_sheet(body)
     for attempt in range(3):
         try:
             r = ctx.request.get(url, headers={"Referer": referer}, timeout=120000)
