@@ -100,13 +100,14 @@ def pick(cands: list[tuple[str, str]], amc: dict) -> dict[str, list[str]]:
     by_month: dict[str, list[str]] = {}
     for url, text in cands:
         blob = unquote(url) + " " + text
-        if exc.search(blob):
+        fname = unquote(url).split("?")[0].rsplit("/", 1)[-1]
+        if exc.search(fname + (" " + text if not text.startswith("~") else "")):   # "~" = nearby words, not a real label
             continue
         if inc and not inc.search(blob):
             continue
         if not inc and not re.search(r"portfolio|monthly|disclosure|holding", blob, re.I):
             continue
-        m = month_in(blob)
+        m = month_in(fname) or month_in(text) or month_in(url)
         if not m:
             continue
         lst = by_month.setdefault(m, [])
@@ -144,18 +145,223 @@ async () => {
 """
 
 
-def harvest(page, url: str) -> list[tuple[str, str]]:
-    seen_dl: list[str] = []
-    page.on("download", lambda d: (seen_dl.append(d.url), d.cancel()))
-    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+# File links inside page data (JSON, scripts, HTML), with the words just before them as the label.
+URL_IN_TEXT = re.compile(r"""(?:https?:)?[/\w.%][^"'<>\\\s|]*?(?:[^"'<>\\|]{0,160}?)\.(?:xlsx|xlsm|xlsb|xls|zip)(?:\?[^"'<>\\\s|)]{0,300})?(?=["'<\\#&\s|)]|$)""", re.I)
+
+
+def links_in_text(body: str, base: str) -> list[tuple[str, str]]:
+    t = body.replace("\\/", "/").replace("\\u002F", "/").replace("\\u0026", "&").replace("&amp;", "&").replace('\\"', '"')
+    out = []
+    for m in URL_IN_TEXT.finditer(t):
+        u = m.group(0).strip()
+        if len(u) > 420 or "\n" in u:
+            continue
+        around = t[max(0, m.start() - 220): m.start()] + " " + t[m.end(): m.end() + 160]
+        label = re.sub(r"[{}\[\]\"',:<>/=]+", " ", re.sub(r"https?:\S+", " ", around))
+        out.append((urljoin(base, u), "~" + re.sub(r"\s+", " ", label)[-300:]))
+    return out
+
+
+class Watcher:
+    """Remembers file links in the data a page loads for itself, the way a visitor's browser receives them."""
+
+    def __init__(self, page):
+        self.links: list[tuple[str, str]] = []
+        self.downloads: list[str] = []
+        self.status = None
+        page.on("download", lambda d: (self.downloads.append(d.url), d.cancel()))
+        page.on("response", self.seen)
+
+    def seen(self, resp):
+        try:
+            if resp.request.resource_type not in ("xhr", "fetch", "document", "script"):
+                return
+            ct = (resp.headers or {}).get("content-type", "")
+            if not re.search(r"json|html|text|javascript", ct):
+                return
+            if resp.request.resource_type == "script" and int((resp.headers or {}).get("content-length") or 0) > 4_000_000:
+                return
+            self.links += links_in_text(resp.text(), resp.url)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+PORT_WORDS = re.compile(r"monthly\s*portfolio|portfolio\s*(disclosure|holding|statement)|month[- ]?(end|ly)\s*(scheme\s*)?portfolio|"
+                        r"^\W*\d*\.?\s*portfolios?\W*$|portfolios? of (the )?schemes?|scheme\s*portfolio|consolidated? .*portfolio|statutory disclosure", re.I)
+
+CLICKABLE_JS = r"""
+(src) => {
+  const re = new RegExp(src, 'i'), out = [];
+  document.querySelectorAll('[data-pfk]').forEach(e => e.removeAttribute('data-pfk'));
+  const all = document.querySelectorAll('a,button,[role=tab],[role=button],summary,li,h2,h3,h4,h5,label,span,p,div');
+  let k = 0;
+  for (const e of all) {
+    const t = (e.textContent || '').trim().replace(/\s+/g, ' ');
+    if (!t || t.length > 90 || !re.test(t)) continue;
+    if ([...e.children].some(c => (c.textContent || '').trim().replace(/\s+/g, ' ') === t)) continue;   // innermost only
+    const b = e.getBoundingClientRect(); if (!b.width || !b.height) continue;
+    const a = e.closest('a[href]');
+    e.setAttribute('data-pfk', ++k); out.push([k, t, a ? a.href : '']);
+    if (k >= 14) break;
+  }
+  return out;
+}
+"""
+
+
+def words(t: str) -> str:
+    """{Month} {Mon} {YYYY} {MM} {YY} {FY} for the month we are looking for."""
+    y, m = map(int, expected_month().split("-"))
+    full = dt.date(y, m, 1).strftime("%B")
+    fy = f"{y}-{y + 1}" if m > 3 else f"{y - 1}-{y}"
+    for k, v in {"{Month}": full, "{Mon}": full[:3], "{YYYY}": str(y), "{MM}": f"{m:02d}", "{YY}": str(y)[2:], "{FY}": fy}.items():
+        t = t.replace(k, v)
+    return t
+
+
+def settle(page, ms=1800):
     try:
-        page.wait_for_load_state("networkidle", timeout=20000)
+        page.wait_for_load_state("networkidle", timeout=9000)
     except Exception:  # noqa: BLE001
         pass
-    page.wait_for_timeout(3000)
-    found = page.evaluate(HARVEST_JS)
-    found += [[u, ""] for u in seen_dl]
-    return [(urljoin(url, u), t) for u, t in found if u and FILE_RE.search(u)]
+    page.wait_for_timeout(ms)
+
+
+def choose_dates(page) -> list[str]:
+    """Pick the year and month in ordinary drop-down lists on the page."""
+    did = []
+    y, m = map(int, expected_month().split("-"))
+    full = dt.date(y, m, 1).strftime("%B")
+    for frame in page.frames:
+        try:
+            sels = frame.query_selector_all("select")
+        except Exception:  # noqa: BLE001
+            continue
+        for rx in (rf"^\s*(fy)?\s*({y}\s*-\s*{y + 1}|{y}\s*-\s*{str(y + 1)[2:]}|{y})\s*$" if m > 3 else rf"^\s*{y}\s*$",
+                   r"month(ly|[- ]end)?\s*portfolio", rf"^\s*({full}|{full[:3]})\b[\s,'-]*({y})?\s*$"):
+            for s in sels:
+                try:
+                    opts = s.evaluate("e=>[...e.options].map(o=>o.textContent.trim())")
+                    hit = next((o for o in opts if re.search(rx, o, re.I)), None)
+                    if hit:
+                        s.select_option(label=hit, timeout=4000)
+                        did.append(hit)
+                        settle(page, 900)
+                except Exception:  # noqa: BLE001
+                    continue
+    if did:
+        for b in page.query_selector_all("button,input[type=submit],a.btn,a.button")[:80]:
+            try:
+                if re.fullmatch(r"\s*(search|submit|go|view|apply|filter|show|get|proceed)\s*", b.inner_text() or b.get_attribute("value") or "", re.I) and b.is_visible():
+                    b.click(timeout=3000)
+                    settle(page)
+                    break
+            except Exception:  # noqa: BLE001
+                continue
+    return did
+
+
+def run_steps(page, steps: list[dict]) -> list[str]:
+    did = []
+    for st in steps:
+        try:
+            if "goto" in st:
+                page.goto(words(st["goto"]), wait_until="domcontentloaded", timeout=60000)
+            elif "click" in st:
+                rx = re.compile(words(st["click"]), re.I)
+                loc = page.get_by_text(rx)
+                for i in range(min(loc.count(), 8)):
+                    if loc.nth(i).is_visible():
+                        loc.nth(i).click(timeout=6000)
+                        break
+                else:
+                    raise RuntimeError("not on page")
+            elif "choose" in st:
+                f, o = st["choose"]["field"], words(st["choose"]["option"])
+                sel = page.get_by_label(re.compile(f, re.I))
+                try:
+                    sel.first.select_option(label=o, timeout=4000)
+                except Exception:  # noqa: BLE001 - a drawn list, not a <select>
+                    page.get_by_text(re.compile(f, re.I)).first.click(timeout=5000)
+                    page.wait_for_timeout(800)
+                    page.get_by_text(re.compile(rf"^\s*{re.escape(o)}\s*$", re.I)).last.click(timeout=5000)
+            settle(page, st.get("wait", 1200))
+            did.append("ok " + str(st)[:60])
+        except Exception as e:  # noqa: BLE001
+            did.append(f"FAILED {str(st)[:60]}: {str(e)[:60]}")
+    return did
+
+
+def collect(page, w: Watcher) -> list[tuple[str, str]]:
+    found = []
+    for frame in page.frames:
+        try:
+            found += [(urljoin(frame.url, u), t) for u, t in frame.evaluate(HARVEST_JS) if u]
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        found += links_in_text(page.content(), page.url)
+    except Exception:  # noqa: BLE001
+        pass
+    found += [(u, "") for u in w.downloads] + w.links
+    seen, out = set(), []
+    for u, t in found:
+        if FILE_RE.search(u) and u.startswith("http") and u not in seen:
+            seen.add(u)
+            out.append((u, t))
+    return out
+
+
+def harvest(page, amc: dict, notes: list | None = None) -> list[tuple[str, str]]:
+    """Open the fund house's disclosure page and look for file links: first as it loads, then after the
+    set steps or, without steps, after choosing the month and opening anything named 'monthly portfolio'."""
+    notes = notes if notes is not None else []
+    exp = expected_month()
+    w = Watcher(page)
+    r = page.goto(amc["url"], wait_until="domcontentloaded", timeout=60000)
+    w.status = r.status if r else None
+    settle(page, 3000)
+    notes.append(f"status {w.status}, title {page.title()[:70]!r}")
+    if w.status in (401, 403, 429):       # the site does not want robots here: leave it alone
+        notes.append("site refuses robots")
+        return []
+    if amc.get("steps"):
+        notes += run_steps(page, amc["steps"])
+    found = collect(page, w)
+    if exp in pick(found, amc) or amc.get("steps"):
+        return found
+    did = choose_dates(page)
+    if did:
+        notes.append(f"chose {did}")
+        found = collect(page, w)
+        if exp in pick(found, amc):
+            return found
+    tried = set()
+    start = page.url
+    for _ in range(5):
+        items = [x for x in page.evaluate(CLICKABLE_JS, PORT_WORDS.pattern) if x[1].lower() not in tried]
+        items.sort(key=lambda x: (0 if re.search("month", x[1], re.I) else 1, len(x[1])))
+        items = [x for x in items if not re.search("fortnight|half|annual|debt scheme", x[1], re.I)]
+        if not items:
+            break
+        k, t, href = items[0]
+        tried.add(t.lower())
+        try:
+            el = page.query_selector(f'[data-pfk="{k}"]')
+            el.scroll_into_view_if_needed(timeout=3000)
+            el.click(timeout=5000)
+            settle(page)
+            notes.append(f"opened {t[:50]!r}" + (f" -> {page.url[:90]}" if page.url != start else ""))
+        except Exception as e:  # noqa: BLE001
+            notes.append(f"could not open {t[:40]!r}: {str(e)[:50]}")
+            continue
+        did = choose_dates(page)
+        if did:
+            notes.append(f"chose {did}")
+        found = collect(page, w)
+        if exp in pick(found, amc):
+            break
+    return found
 
 
 def looks_like_sheet(b: bytes) -> bool:
@@ -206,12 +412,16 @@ def run(diagnose: bool = False, only: str | None = None):
     todo = CFG["amcs"] if diagnose else pending(state)
     if only:
         todo = [a for a in CFG["amcs"] if only.lower() in (a["slug"] + " " + a["name"]).lower()]
+    if os.environ.get("PF_SHARD"):                      # "2/4": this machine takes every 4th fund house
+        a, b = map(int, os.environ["PF_SHARD"].split("/"))
+        todo = todo[a - 1::b]
     exp = expected_month()
     log(f"[pf] {len(todo)} fund houses to check (looking for {exp})")
     t_end = time.time() + float(os.environ.get("PF_MINUTES", "40")) * 60
     with sync_playwright() as p:
-        browser = p.chromium.launch(args=["--disable-blink-features=AutomationControlled"])
-        ctx = browser.new_context(user_agent=UA, accept_downloads=True, locale="en-IN", timezone_id="Asia/Kolkata")
+        browser = p.chromium.launch()
+        ctx = browser.new_context(accept_downloads=True, locale="en-IN", timezone_id="Asia/Kolkata",
+                                  viewport={"width": 1366, "height": 900})
         for amc in todo:
             if time.time() > t_end:
                 log("[pf] time limit reached; the next run continues")
@@ -220,7 +430,8 @@ def run(diagnose: bool = False, only: str | None = None):
             st = state.setdefault(slug, {})
             page = ctx.new_page()
             try:
-                cands = harvest(page, amc["url"])
+                notes: list[str] = []
+                cands = harvest(page, amc, notes)
             except Exception as e:  # noqa: BLE001
                 log(f"[pf] {amc['name']}: page did not load ({str(e)[:120]})")
                 st.update({"checked": dt.date.today().isoformat(), "error": "page did not load"})
@@ -229,9 +440,18 @@ def run(diagnose: bool = False, only: str | None = None):
             by_month = pick(cands, amc)
             months = sorted(by_month, reverse=True)
             if diagnose:
-                log(f"[pf] {amc['name']}: {len(cands)} file links, months {months[:3]}"
-                    + (f", e.g. {by_month[months[0]][0][:110]}" if months else "")
-                    + ("" if months else f", sample links: {[c[0][:80] for c in cands[:3]]}"))
+                log(f"[pf] {amc['name']}: {len(cands)} file links, months {[(m, len(by_month[m])) for m in months[:3]]}"
+                    + (f", e.g. {unquote(by_month[months[0]][0])[:170]}" if months else ""))
+                log("     " + " | ".join(notes)[:700])
+                if exp not in by_month:
+                    for u, t in [c for c in cands if re.search("portf|month", unquote(c[0]) + c[1], re.I)][:5] or cands[:3]:
+                        log(f"     link: {unquote(u)[:170]}  [{t[:110]}]")
+                    try:
+                        log("     page: " + re.sub(r"\s+", " ", page.inner_text("body"))[:600])
+                        log("     lists: " + str(page.evaluate("()=>[...document.querySelectorAll('select')].slice(0,6).map(s=>[...s.options].slice(0,5).map(o=>o.textContent.trim().slice(0,30)))"))[:400])
+                        log("     opens: " + str([x[1:] for x in page.evaluate(CLICKABLE_JS, "portfolio|download|disclosure")])[:900])
+                    except Exception as e:  # noqa: BLE001
+                        log(f"     page unreadable: {str(e)[:80]}")
                 page.close()
                 continue
             if not months:
