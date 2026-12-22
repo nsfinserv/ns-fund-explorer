@@ -172,7 +172,8 @@
     }
    ],
    "include": "/download/en-in/monthly-portfolio-dsclr/",
-   "rev": 1
+   "rev": 2,
+   "exclude": "20(0\\d|1\\d)\\b"
   },
   {
    "mf_id": "63",

@@ -29,7 +29,7 @@ RAW_DIR = ROOT / "data" / "raw" / "portfolios"
 INBOX = ROOT / "portfolios" / "inbox"
 STORE = ROOT / "data" / "store" / "portfolios"
 
-PARSER = "v8"            # change this when the reader is improved: every saved file is then read again
+PARSER = "v9"            # change this when the reader is improved: every saved file is then read again
 EXCEL = (".xlsx", ".xlsm", ".xls", ".xlsb", ".ods")
 
 # ------------------------------------------------------------------ reading cells
@@ -390,7 +390,7 @@ def parse_block(rows, h: int, end: int, col: dict, force_scale: float | None = N
         first = next((txt(c) for c in r if txt(c)), "")
         if STOP_RE.search(name or first):
             break
-        if not name and first and pct is None:
+        if not name and first and (pct is None or CASH_NAME_RE.search(first)):      # the cash line can sit in the ISIN column
             name = first
         if not name:
             continue
@@ -507,6 +507,11 @@ def prc_of(rows) -> str | None:
     return next(iter(codes)) if not said and len(codes) == 1 else None
 
 
+def col_name(rows, h: int) -> int | None:
+    col = find_cols(rows[h])
+    return col.get("name") if col else None
+
+
 def parse_sheet(sheet: str, rows) -> list[dict]:
     heads = []
     for i, r in enumerate(rows):
@@ -538,6 +543,16 @@ def parse_sheet(sheet: str, rows) -> list[dict]:
             if h < eh < nxt:
                 drows, _, _ = parse_block(rows, eh, eend, ecol, force_scale=scale)
                 shorts += [[r[0], r[5]] for r in drows if (r[5] or 0) < 0 and re.search(r"fut|short", r[0], re.I)]
+        if not shorts:                                # a column on the share's own line: "derivative exposure as % to net assets"
+            k = next((i for i, c in enumerate(rows[h]) if re.search(r"derivative exposure.*%", txt(c), re.I)), None)
+            if k is not None and col_name(rows, h) is not None:
+                for r in rows[h + 1: nxt]:
+                    nm = txt(r[col_name(rows, h)])
+                    v = num(r[k]) if k < len(r) else None
+                    if STOP_RE.search(next((txt(c) for c in r if txt(c)), "")):
+                        break
+                    if nm and v is not None and v < 0 and not SKIP_RE.search(nm):
+                        shorts.append([nm[:90], round(v * scale, 4)])
         for x in hold:
             x[0] = re.sub(r"^(EQ|NCD|CP|CD|TB|GS|SD|MF|ZCB|PTC|FRB|BOND) - (?=\S)", "", x[0])
         out.append({"name": names[0] if names else name, "names": names, "ok": fits(hold), "row": h, "date": date.isoformat() if date else None, "sheet": sheet,
