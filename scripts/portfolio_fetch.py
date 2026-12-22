@@ -397,7 +397,11 @@ def run_steps(page, steps: list[dict], w) -> list[str]:
                 names = [n for n in dict.fromkeys(names) if not re.search(st.get("skip", "$^"), n, re.I)]
                 page.keyboard.press("Escape")
                 got = 0
-                for name in names[:200]:
+                todo, again = names[:200], []
+                for k, name in enumerate(todo * 2):         # the second round is only for the ones that gave nothing
+                    if k >= len(todo) and name not in again:
+                        continue
+                    before = got
                     try:
                         if not page.locator(st["options"]).first.is_visible():
                             btn.click(timeout=5000)
@@ -415,7 +419,12 @@ def run_steps(page, steps: list[dict], w) -> list[str]:
                     except Exception as e:  # noqa: BLE001
                         if got == 0 and name == names[0]:
                             did.append(f"first scheme failed: {str(e)[:90]}")
+                    if got == before:
+                        again.append(name)
                 did.append(f"{got} files for {len(names)} schemes")
+                left = [n for n in names if again.count(n) > 1]
+                if left:
+                    log(f"    no file for: {left}")
             elif "goto" in st:
                 page.goto(words(st["goto"]), wait_until="domcontentloaded", timeout=60000)
             elif "click" in st:

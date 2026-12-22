@@ -85,9 +85,10 @@
      "options": "li.cursor-pointer:has-text('Bandhan')",
      "skip": "fixed term|series \\d|\\betf\\b",
      "file": "div.w-fit:has-text('{Month} {YYYY}')",
-     "pause": 1800
+     "pause": 2600
     }
-   ]
+   ],
+   "rev": 1
   },
   {
    "mf_id": "46",

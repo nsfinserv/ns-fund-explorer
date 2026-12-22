@@ -29,7 +29,7 @@ RAW_DIR = ROOT / "data" / "raw" / "portfolios"
 INBOX = ROOT / "portfolios" / "inbox"
 STORE = ROOT / "data" / "store" / "portfolios"
 
-PARSER = "v4"            # change this when the reader is improved: every saved file is then read again
+PARSER = "v7"            # change this when the reader is improved: every saved file is then read again
 EXCEL = (".xlsx", ".xlsm", ".xls", ".xlsb", ".ods")
 
 # ------------------------------------------------------------------ reading cells
@@ -170,7 +170,7 @@ SECTIONS = [
     ("eq", r"equity|shares|preference|warrants"),
 ]
 SEC_RE = [(k, re.compile(p, re.I)) for k, p in SECTIONS]
-STOP_RE = re.compile(r"^(grand\s*total|total\s*net\s*assets|net\s*assets)\b", re.I)
+STOP_RE = re.compile(r"^(grand[\s_]*total|total\s*net\s*assets|net\s*assets)\b", re.I)
 SKIP_RE = re.compile(r"^(sub[\s-]*total|total\b|\(?[a-z]\)\s*(unlisted|listed)|nil$)", re.I)
 SUBHEAD_RE = re.compile(r"^\(?[a-z0-9]{1,3}[).]\s*(listed|unlisted|privately|securiti[sz]ed|awaiting)|^(listed|unlisted)\b", re.I)
 CASH_NAME_RE = re.compile(r"treps|tri-?party|reverse repo|\brepo\b|cblo|net receivable|net current asset|"
@@ -316,7 +316,27 @@ def fits(rows: list) -> bool:
     pos = sum(x[5] for x in rows if (x[5] or 0) > 0)
     net = sum(x[5] or 0 for x in rows)
     plain = sum(x[5] or 0 for x in rows if x[7] != "deriv")
-    return any(98.5 <= v <= 101.5 for v in (net, plain, pos))
+    owed = pos + sum(x[5] for x in rows if (x[5] or 0) < 0 and x[7] == "cash")       # futures sold are not part of the 100%
+    return any(98.5 <= v <= 101.5 for v in (net, plain, pos, owed))
+
+
+def subtotals(rows: list) -> set[int]:
+    """Lines without ISIN and quantity whose weight is exactly the sum of the lines right below them."""
+    found: set[int] = set()
+    for i in range(len(rows) - 1, -1, -1):
+        x = rows[i]
+        if x[1] or x[3] is not None or not x[5]:
+            continue
+        run, n = 0.0, 0
+        for j in range(i + 1, len(rows)):
+            if j in found:
+                continue
+            run += rows[j][5] or 0
+            n += 1
+            if abs(run - x[5]) <= max(1e-6, abs(x[5]) * 2e-3):
+                found.add(i)
+                break
+    return found
 
 
 def without_group_totals(rows: list) -> list:
@@ -354,7 +374,7 @@ def classify(section: str, name: str, sec: str, isin: str) -> str:
 
 
 def parse_block(rows, h: int, end: int, col: dict, force_scale: float | None = None) -> tuple[list, float, float]:
-    out = []
+    out, groups = [], set()                             # groups: rows that are only a heading with its own total
     section = "eq"
     for r in rows[h + 1: end]:
         def g(k):
@@ -379,11 +399,30 @@ def parse_block(rows, h: int, end: int, col: dict, force_scale: float | None = N
             continue
         if not ISIN_RE.match(isin):
             isin = ""
+        if not isin and num(g("qty")) is None and not CASH_NAME_RE.search(name):
+            k = next((k for k, rx in SEC_RE if rx.search(name)), None)
+            if SUBHEAD_RE.search(name) or k:
+                groups.add(len(out))
+                if k and not SUBHEAD_RE.search(name):
+                    section = k
         sec = txt(g("sec"))
         out.append([name[:90], isin, sec[:60], num(g("qty")), num(g("val")), pct, num(g("ytm")), classify(section, name, sec, isin)])
+    # headings that repeat the total of the lines below them would count the same money twice
+    def adds_up(xs):
+        return any(fits([[*x[:5], (x[5] or 0) * k, *x[6:]] for x in xs]) for k in (1.0, 100.0))
+    plain_rows = [x for i, x in enumerate(out) if i not in groups]
+    for base in (plain_rows, out):
+        drop = subtotals(base)
+        rest = [x for i, x in enumerate(base) if i not in drop]
+        good = next((c for c in (base, rest) if len(c) < len(out) and adds_up(c)), None)
+        if good:
+            out = good
+            break
     total = sum(x[5] for x in out if x[5] and x[5] > 0)
     # weights given as fractions (0.0749) instead of percent (7.49)
     scale = force_scale if force_scale is not None else (100.0 if 0 < total < 2.5 else 1.0)
+    if force_scale is None and total and not 90 < total < 130 and fits([[*x[:5], (x[5] or 0) * 100, *x[6:]] for x in out]):
+        scale = 100.0
     if scale != 1.0:
         for x in out:
             if x[5] is not None:
@@ -415,7 +454,7 @@ def key_values(rows, start: int, end: int) -> dict:
                     if nxt and all(num(x) is not None for x in nxt[:1]):
                         v = num(nxt[0])
                 if v is None:
-                    m = re.search(r"[:\-]\s*([0-9]+(?:\.[0-9]+)?)\s*(times|%|years?|days)?\s*$", t)
+                    m = re.search(r"(?:[:\-]|has been|is)\s*([0-9]+(?:\.[0-9]+)?)\s*(times|%|years?|days)?\W*$", t, re.I)
                     v = float(m.group(1)) if m else None
                 if v is None:
                     continue
@@ -455,7 +494,7 @@ def prc_of(rows) -> str | None:
                 said.add("ABC"[_level(m.group(2))] + "-" + "I" * (_level(m.group(1)) + 1))
             for m in PRC_WORDS2.finditer(t):
                 said.add("ABC"[_level(m.group(1))] + "-" + "I" * (_level(m.group(2)) + 1))
-            m = PRC_CODE.match(t)
+            m = PRC_CODE.match(t) or (re.search(r"\bPRC\b.{0,24}?\b([ABC])\s*-?\s*(I{1,3})\b", t))
             if m:
                 codes.add(m.group(1) + "-" + m.group(2))
     if len(said) == 1:
@@ -601,6 +640,7 @@ def parse_all() -> int:
                 groups = {}
                 for x in schemes:                  # each scheme's own "as on" date decides its month
                     m = (x.get("date") or "")[:7] or name_month(x["src"]) or mdir.name
+                    x["v"] = PARSER
                     groups.setdefault(m, []).append(x)
                 for m, part in sorted(groups.items()):
                     if not real_month(m) or months_between(m, mdir.name) > 2:
@@ -611,7 +651,7 @@ def parse_all() -> int:
                     if m != mdir.name and out.exists():
                         have = json.loads(out.read_text())["schemes"]
                         seen = {(x["src"], x["sheet"], x["name"]) for x in part}
-                        part += [x for x in have if (x["src"], x["sheet"], x["name"]) not in seen]
+                        part += [x for x in have if x.get("v") == PARSER and (x["src"], x["sheet"], x["name"]) not in seen]
                     out.write_text(json.dumps({"amc": meta.get("amc", amc_dir.name), "month": m,
                                                "files": meta.get("files", []), "schemes": part}, separators=(",", ":")))
                     print(f"[parse] {amc_dir.name} {mdir.name}: {len(part)} schemes for {m}, {sum(x['ok'] for x in part)} add up to 100%")

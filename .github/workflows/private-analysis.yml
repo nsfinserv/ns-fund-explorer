@@ -8,6 +8,11 @@ name: Private fund analysis (RK only)
 
 on:
   workflow_dispatch:
+    inputs:
+      files_only:
+        description: "Only read the fund house files again (no new download from AMFI)"
+        type: boolean
+        default: false
 
 permissions:
   contents: write   # only to save the locked data file to the private-analysis branch
@@ -44,9 +49,11 @@ jobs:
           restore-keys: navstore-
 
       - name: Download today's data from AMFI
+        if: ${{ !inputs.files_only }}
         run: python scripts/amfi_fetch.py daily
 
       - name: AMFI risk data for mid and small cap funds
+        if: ${{ !inputs.files_only }}
         run: python scripts/amfi_risk.py
         continue-on-error: true
 
@@ -70,6 +77,7 @@ jobs:
         continue-on-error: true
 
       - name: Fill in older NAV history (continues where it stopped)
+        if: ${{ !inputs.files_only }}
         run: python scripts/amfi_fetch.py history --minutes 150
         continue-on-error: true
 
