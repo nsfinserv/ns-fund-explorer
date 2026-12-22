@@ -1,7 +1,7 @@
 name: Private fund analysis (RK only)
 
-# Runs ONLY when started by hand: Actions > Private fund analysis > Run workflow.
-# It never runs on a schedule and never publishes to any website
+# Started by RK's scheduled refresh task (scripts/refresh_page.sh) or by hand:
+# Actions > Private fund analysis > Run workflow. It never publishes to any website
 # (no GitHub Pages step, nothing to Netlify or nsfinancialservices.co.in).
 # The finished data is locked (encrypted) so only Claude can open it, and saved
 # to the "private-analysis" branch. Claude turns it into a private page for RK.
@@ -13,6 +13,14 @@ on:
         description: "Only read the fund house files again (no new download from AMFI)"
         type: boolean
         default: false
+      debug:
+        description: "Also keep the raw fund house files, to correct the reader"
+        type: boolean
+        default: false
+      public_key:
+        description: "One-time public key (base64) that locks the data, sent by the refresh task"
+        type: string
+        default: ""
 
 permissions:
   contents: write   # only to save the locked data file to the private-analysis branch
@@ -94,6 +102,7 @@ jobs:
         run: python scripts/build_data.py
 
       - name: Keep what is needed to check the result
+        if: ${{ inputs.debug }}
         run: |
           mkdir -p site/check
           cp -r data/store/portfolios site/check/parsed || true
@@ -117,6 +126,8 @@ jobs:
           PY
 
       - name: Lock the data so only Claude can open it
+        env:
+          ONE_TIME_KEY: ${{ inputs.public_key }}
         run: |
           cat > /tmp/claude-public.pem <<'KEY'
           -----BEGIN PUBLIC KEY-----
@@ -134,6 +145,11 @@ jobs:
           4tOR85p6Psl2hPUs+MbgWe8CAwEAAQ==
           -----END PUBLIC KEY-----
           KEY
+          if [ -n "$ONE_TIME_KEY" ]; then
+            printf '%s' "$ONE_TIME_KEY" | base64 -d > /tmp/claude-public.pem
+            openssl pkey -pubin -in /tmp/claude-public.pem -noout
+          fi
+          mkdir -p site/check
           tar -czf /tmp/data.tgz -C site data check
           openssl rand -out /tmp/k.bin 32
           openssl enc -aes-256-cbc -pbkdf2 -salt -in /tmp/data.tgz -out /tmp/data.tgz.enc -pass file:/tmp/k.bin
@@ -149,7 +165,7 @@ jobs:
           mkdir /tmp/locked && cd /tmp/locked
           git init -q -b private-analysis
           cp /tmp/data.tgz.enc.* /tmp/key.enc .
-          printf 'Locked (encrypted) fund analysis data for Claude. Not a website.\nBuilt: %s\n' "$(date -u)" > README.md
+          printf 'Locked (encrypted) fund analysis data for Claude. Not a website.\nBuilt: %s\nRun: %s\n' "$(date -u)" "$GITHUB_RUN_ID" > README.md
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add . && git commit -qm "Locked fund analysis data"
