@@ -29,7 +29,7 @@ RAW_DIR = ROOT / "data" / "raw" / "portfolios"
 INBOX = ROOT / "portfolios" / "inbox"
 STORE = ROOT / "data" / "store" / "portfolios"
 
-PARSER = "v12"            # change this when the reader is improved: every saved file is then read again
+PARSER = "v13"            # change this when the reader is improved: every saved file is then read again
 EXCEL = (".xlsx", ".xlsm", ".xls", ".xlsb", ".ods")
 
 # ------------------------------------------------------------------ reading cells
@@ -181,7 +181,7 @@ KV_PATTERNS = {
     "turnover_ex": r"portfolio turnover ratio \(excluding",
     "avgmat": r"average maturity|residual maturity|weighted average maturity",
     "moddur": r"modified duration",
-    "macdur": r"macaulay duration",
+    "macdur": r"maca\w{3,6} duration",
     "ytm": r"(annuali[sz]ed )?(portfolio )?(yield to maturity|ytm)(?! ~)|portfolio yield",
     "sd": r"^standard deviation(?!.*bench)",
     "sharpe": r"^sharpe",
@@ -458,6 +458,11 @@ def key_values(rows, start: int, end: int) -> dict:
                     continue
                 time = k in ("avgmat", "moddur", "macdur")
                 if time:                                    # "5.58 years", "44 days", "20.8 months"
+                    # a sentence: the figure that follows this measure's own words ("average maturity is 814 Days / Macaulay duration is 726 Days")
+                    q = re.match(r"[^0-9/;]{0,90}?\b([0-9][0-9,]*(?:\.[0-9]+)?)\s*(year|yr|month|day)s?\b", t[rx.search(t).end():], re.I)
+                    if q:
+                        kv[k] = round(float(q.group(1).replace(",", "")) / {"y": 1, "m": 12, "d": 365.25}[q.group(2)[0].lower()], 4)
+                        continue
                     u = next((m for m in (re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*(year|yr|month|day)s?\.?\s*", txt(x), re.I) for x in cells[j + 1: j + 3]) if m), None)
                     if u:
                         kv[k] = round(float(u.group(1)) / {"y": 1, "m": 12, "d": 365.25}[u.group(2)[0].lower()], 4)
@@ -617,6 +622,21 @@ def in_months(kv: dict, sheets) -> None:
                     return
 
 
+def copied_durations(schemes: list[dict]) -> None:
+    """A fund house can paste one scheme's duration into another scheme's sheet. Where two schemes state the very same
+    duration, it is left out for the one whose average maturity is more than twice as long."""
+    seen = {}
+    for s in schemes:
+        d = s["kv"].get("macdur")
+        if s["ok"] and d and d > 0.25:
+            seen.setdefault(d, []).append(s)
+    for d, group in seen.items():
+        if len(group) > 1:
+            for s in group:
+                if s["kv"].get("avgmat") and d < s["kv"]["avgmat"] * 0.5:
+                    s["kv"].pop("macdur", None)
+
+
 def notes_shorts(sheets) -> list:
     """'Disclosure in Derivatives | Quantity | Market Value | % to net assets' on a notes sheet: futures sold (quantity below zero)."""
     out = []
@@ -659,6 +679,7 @@ def parse_file(path: Path) -> list[dict]:
                 in_months(whole[0]["kv"], sheets)
             for x in mine:
                 sane_times(x["kv"])
+            copied_durations(mine)
             for s in mine:
                 extra = [idx.get(s["sheet"].strip().lower())]
                 if len({x["sheet"] for x in mine if x["ok"]}) <= 1:

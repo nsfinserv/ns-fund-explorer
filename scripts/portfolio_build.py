@@ -133,6 +133,56 @@ def net_arbitrage(rows: list, shorts: list) -> tuple[list, float]:
     return rows, arb
 
 
+_DATE = re.compile(r"(?<!\d)(\d{2})[/-](\d{2})[/-](20\d{2})(?!\d)|(?<!\d)(\d{2})(\d{2})(20\d{2})(?!\d)|(?<!\d)(\d{1,2})[- ]([A-Za-z]{3})[a-z]*[- ,]+(20\d{2})(?!\d)")
+_MON = "jan feb mar apr may jun jul aug sep oct nov dec".split()
+
+
+def paper_maturity(rows: list, day: str) -> tuple[float, float] | None:
+    """(average years to maturity of the debt papers, the same with cash counted as zero), from the dates printed in the
+    paper names. None when under 90% of the debt part carries a date."""
+    try:
+        t = dt.date.fromisoformat(day if len(day) > 7 else day + "-28")
+    except ValueError:
+        return None
+    w = got = total = cash = 0.0
+    for r in rows:
+        x = r[5] or 0
+        if r[7] == "cash":
+            cash += max(0.0, x)
+        if r[7] not in ("debt", "gsec", "mm") or x <= 0:
+            continue
+        w += x
+        m = _DATE.search(r[0])
+        if not m:
+            continue
+        g = m.groups()
+        try:
+            d = dt.date(int(g[2]), int(g[1]), int(g[0])) if g[0] else dt.date(int(g[5]), int(g[4]), int(g[3])) if g[3] \
+                else dt.date(int(g[8]), _MON.index(g[7].lower()) + 1, int(g[6]))
+        except ValueError:
+            continue
+        if d >= t:
+            got += x
+            total += x * (d - t).days / 365.25
+    return (total / got, total / (got + cash)) if w > 5 and got >= 0.9 * w else None
+
+
+def checked_kv(kv: dict, rows: list, day: str) -> dict:
+    """Leave out a stated maturity or duration that the fund's own papers contradict."""
+    own = paper_maturity(rows, day) if kv.get("avgmat") or kv.get("macdur") else None
+    if not own:
+        return kv
+    hi, lo = own[0] * 1.5 + 0.05, own[1] * 0.6 - 0.05
+    kv = dict(kv)
+    if kv.get("avgmat") and not lo <= kv["avgmat"] <= hi:
+        for k in ("avgmat", "macdur", "moddur"):
+            kv.pop(k, None)
+    elif kv.get("macdur") and kv["macdur"] > own[0] * 1.1 + 0.05:
+        kv.pop("macdur")
+        kv.pop("moddur", None)
+    return kv
+
+
 def analyse(rows: list, kv: dict, mcap: dict, shorts: list | None = None) -> dict:
     rows, arb = net_arbitrage(rows, shorts or [])
     mix = defaultdict(float)
@@ -281,7 +331,7 @@ def attach(funds: list[dict], amcs: list[str]) -> tuple[dict, dict, dict]:
         for fid, ((rank, s, nm), m, before) in use.items():
             if True:
                 sc = rank[0]
-                a = analyse(s["rows"], s.get("kv") or {}, mcap, s.get("shorts"))
+                a = analyse(s["rows"], checked_kv(s.get("kv") or {}, s["rows"], s.get("date") or m), mcap, s.get("shorts"))
                 a["month"] = s.get("date") or m
                 a["_sc"], a["sn"] = round(sc, 3), nm[:120]
                 if s.get("prc"):
