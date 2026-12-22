@@ -29,7 +29,7 @@ RAW_DIR = ROOT / "data" / "raw" / "portfolios"
 INBOX = ROOT / "portfolios" / "inbox"
 STORE = ROOT / "data" / "store" / "portfolios"
 
-PARSER = "v11"            # change this when the reader is improved: every saved file is then read again
+PARSER = "v12"            # change this when the reader is improved: every saved file is then read again
 EXCEL = (".xlsx", ".xlsm", ".xls", ".xlsb", ".ods")
 
 # ------------------------------------------------------------------ reading cells
@@ -470,6 +470,10 @@ def key_values(rows, start: int, end: int) -> dict:
                 if v is None:
                     m = re.search(r"(?:[:\-]|has been|is)\s*([0-9]+(?:\.[0-9]+)?)\s*(times|%|years?|months?|days?)?\W*$", t, re.I)
                     v = float(m.group(1)) if m else None
+                    unit = (m.group(2) or "").lower()[:1] if m else ""
+                    if time and unit in ("y", "m", "d"):        # "... is 1 day"
+                        kv[k] = round(v / {"y": 1, "m": 12, "d": 365.25}[unit], 4)
+                        continue
                 if v is None:
                     continue
                 if k in ("ytm",) and 0 < v < 0.5:
@@ -478,11 +482,19 @@ def key_values(rows, start: int, end: int) -> dict:
                     v *= 100
                 if time and re.search(r"\bin months\b|\(months\)|\d\s*months\b", t, re.I):
                     kv[k] = round(v / 12, 4)
-                elif "year" in t.lower() or "days" not in t.lower():
+                elif "year" in t.lower() or not re.search(r"\bdays?\b", t, re.I):
                     kv[k] = round(v, 4)
                 else:
                     kv[k] = round(v / 365.25, 4)        # given in days
     return kv
+
+
+def sane_times(kv: dict) -> None:
+    """The Macaulay duration cannot be longer than the average maturity, nor the modified one longer than Macaulay's."""
+    a, m, d = kv.get("avgmat"), kv.get("macdur"), kv.get("moddur")
+    if (a and m and m > a * 1.1 + 0.02) or (m and d and d > m * 1.02 + 0.01):
+        for k in ("avgmat", "macdur", "moddur"):
+            kv.pop(k, None)
 
 
 # SEBI potential risk class (PRC). A debt scheme's official description says it in words, for example
@@ -645,6 +657,8 @@ def parse_file(path: Path) -> list[dict]:
                 whole[0]["shorts"] = notes_shorts(sheets)
             if len(whole) == 1:
                 in_months(whole[0]["kv"], sheets)
+            for x in mine:
+                sane_times(x["kv"])
             for s in mine:
                 extra = [idx.get(s["sheet"].strip().lower())]
                 if len({x["sheet"] for x in mine if x["ok"]}) <= 1:
