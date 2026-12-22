@@ -119,8 +119,9 @@
    "name": "Carnelian Mutual Fund",
    "slug": "carnelian",
    "url": "https://carnelianmf.com/statutory-disclosures",
-   "include": "monthly[ _]portfolio",
-   "rev": 1
+   "include": "portfolio",
+   "rev": 2,
+   "also": "fortnightly.{0,60}16\\s*-\\s*(28|29|30|31)\\b"
   },
   {
    "mf_id": "84",
@@ -138,7 +139,7 @@
     }
    ],
    "include": "^file:",
-   "rev": 1
+   "rev": 2
   },
   {
    "mf_id": "6",

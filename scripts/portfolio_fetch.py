@@ -111,11 +111,12 @@ def pick(cands: list[tuple[str, str]], amc: dict) -> dict[str, list[str]]:
     """Group usable portfolio links by month. cands: [(url, link text)]."""
     exc = re.compile(CFG["exclude_default"] + ("|" + amc["exclude"] if amc.get("exclude") else ""), re.I)
     inc = re.compile(amc["include"], re.I) if amc.get("include") else None
+    also = re.compile(amc["also"], re.I) if amc.get("also") else None      # wanted even if a word in it is on the exclude list
     by_month: dict[str, list[str]] = {}
     for url, text in cands:
         blob = unquote(url) + " " + text
         fname = unquote(url).split("?")[0].rsplit("/", 1)[-1]
-        if exc.search(re.sub(r"[_\s]+", " ", fname + (" " + text if not text.startswith("~") else ""))):   # "~" = nearby words, not a real label
+        if not (also and also.search(text)) and exc.search(re.sub(r"[_\s]+", " ", fname + (" " + text if not text.startswith("~") else ""))):   # "~" = nearby words, not a real label
             continue
         if inc and not inc.search(blob):
             continue
@@ -367,9 +368,23 @@ def run_steps(page, steps: list[dict], w) -> list[str]:
                 vis[-1].click(timeout=5000)
             elif "catch" in st:                             # click it and keep the file it gives
                 loc = page.locator(words(st["catch"]))
-                n = sum(click_and_catch(page, loc.nth(i), words(st.get("label", "monthly portfolio {Month} {YYYY}")), w)
-                        for i in range(min(loc.count(), st.get("max", 60))))
-                did.append(f"caught {n} of {loc.count()}")
+                label = words(st.get("label", "monthly portfolio {Month} {YYYY}"))
+                todo, n, why = list(range(min(loc.count(), st.get("max", 60)))), 0, ""
+                for _ in range(3):                          # a click that gave nothing is tried again
+                    left = []
+                    for i in todo:
+                        try:
+                            got = click_and_catch(page, loc.nth(i), label, w)
+                        except Exception as e:  # noqa: BLE001
+                            got, why = 0, str(e)[:80]
+                        n += got
+                        if not got:
+                            left.append(i)
+                        page.wait_for_timeout(st.get("pause", 1200))
+                    todo = left
+                    if not todo:
+                        break
+                did.append(f"caught {n} of {loc.count()}" + (f", nothing from {[loc.nth(i).inner_text()[:30] for i in todo]} {why}" if todo else ""))
             elif "pages" in st or "tabs" in st:             # page 1, 2, 3 ... or one tab after another, keeping the links of each
                 total = gather(page, w)
                 for i in range(st.get("max", 12) if "pages" in st else len(st["tabs"])):
