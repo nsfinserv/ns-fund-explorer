@@ -29,7 +29,7 @@ RAW_DIR = ROOT / "data" / "raw" / "portfolios"
 INBOX = ROOT / "portfolios" / "inbox"
 STORE = ROOT / "data" / "store" / "portfolios"
 
-PARSER = "v10"            # change this when the reader is improved: every saved file is then read again
+PARSER = "v11"            # change this when the reader is improved: every saved file is then read again
 EXCEL = (".xlsx", ".xlsm", ".xls", ".xlsb", ".ods")
 
 # ------------------------------------------------------------------ reading cells
@@ -456,13 +456,19 @@ def key_values(rows, start: int, end: int) -> dict:
             for k, rx in KV_RE.items():
                 if k in kv or not rx.search(t):
                     continue
+                time = k in ("avgmat", "moddur", "macdur")
+                if time:                                    # "5.58 years", "44 days", "20.8 months"
+                    u = next((m for m in (re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*(year|yr|month|day)s?\.?\s*", txt(x), re.I) for x in cells[j + 1: j + 3]) if m), None)
+                    if u:
+                        kv[k] = round(float(u.group(1)) / {"y": 1, "m": 12, "d": 365.25}[u.group(2)[0].lower()], 4)
+                        continue
                 v = next((num(x) for x in cells[j + 1: j + 4] if num(x) is not None), None)
                 if v is None and ri + 1 < len(rows):
                     nxt = [x for x in rows[ri + 1] if txt(x) != ""]
                     if nxt and all(num(x) is not None for x in nxt[:1]):
                         v = num(nxt[0])
                 if v is None:
-                    m = re.search(r"(?:[:\-]|has been|is)\s*([0-9]+(?:\.[0-9]+)?)\s*(times|%|years?|days)?\W*$", t, re.I)
+                    m = re.search(r"(?:[:\-]|has been|is)\s*([0-9]+(?:\.[0-9]+)?)\s*(times|%|years?|months?|days?)?\W*$", t, re.I)
                     v = float(m.group(1)) if m else None
                 if v is None:
                     continue
@@ -470,7 +476,9 @@ def key_values(rows, start: int, end: int) -> dict:
                     v *= 100
                 if k in ("sd",) and 0 < v < 1:
                     v *= 100
-                if "year" in t.lower() or "days" not in t.lower():
+                if time and re.search(r"\bin months\b|\(months\)|\d\s*months\b", t, re.I):
+                    kv[k] = round(v / 12, 4)
+                elif "year" in t.lower() or "days" not in t.lower():
                     kv[k] = round(v, 4)
                 else:
                     kv[k] = round(v / 365.25, 4)        # given in days
@@ -582,6 +590,21 @@ def parse_sheet(sheet: str, rows) -> list[dict]:
     return out
 
 
+def in_months(kv: dict, sheets) -> None:
+    """HSBC prints "Macaulay Duration 20.81" without a unit; its notes say the average maturity is 22.42 months."""
+    for _, rows in sheets:
+        for r in rows:
+            for c in r:
+                m = isinstance(c, str) and re.search(r"average maturity\b.{0,80}?\b([0-9]+(?:\.[0-9]+)?)\s*months\b", c, re.I)
+                if m:
+                    a = float(m.group(1))
+                    kv["avgmat"] = round(a / 12, 4)
+                    for k in ("macdur", "moddur"):
+                        if kv.get(k) and a / 12 * 1.05 < kv[k] <= a * 1.05:      # longer than the average maturity unless it is in months too
+                            kv[k] = round(kv[k] / 12, 4)
+                    return
+
+
 def notes_shorts(sheets) -> list:
     """'Disclosure in Derivatives | Quantity | Market Value | % to net assets' on a notes sheet: futures sold (quantity below zero)."""
     out = []
@@ -620,6 +643,8 @@ def parse_file(path: Path) -> list[dict]:
             whole = [x for x in mine if x["ok"]]
             if len(whole) == 1 and not whole[0]["shorts"]:
                 whole[0]["shorts"] = notes_shorts(sheets)
+            if len(whole) == 1:
+                in_months(whole[0]["kv"], sheets)
             for s in mine:
                 extra = [idx.get(s["sheet"].strip().lower())]
                 if len({x["sheet"] for x in mine if x["ok"]}) <= 1:
