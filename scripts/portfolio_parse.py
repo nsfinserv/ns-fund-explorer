@@ -29,7 +29,7 @@ RAW_DIR = ROOT / "data" / "raw" / "portfolios"
 INBOX = ROOT / "portfolios" / "inbox"
 STORE = ROOT / "data" / "store" / "portfolios"
 
-PARSER = "v9"            # change this when the reader is improved: every saved file is then read again
+PARSER = "v10"            # change this when the reader is improved: every saved file is then read again
 EXCEL = (".xlsx", ".xlsm", ".xls", ".xlsb", ".ods")
 
 # ------------------------------------------------------------------ reading cells
@@ -248,7 +248,7 @@ def scheme_title(rows, start: int, end: int, sheet: str) -> tuple[str, dt.date |
 
 NOT_NAME = re.compile(r"investment manager|asset management|\(live schemes\)|riskometer|risk class|benchmark|scheme can take|"
                       r"^(back|sr|sl)\b|registered office|e-?mail|website|www\.|^mutual fund units|^units? of|^scheme code|"
-                      r"inter scheme|call options|per the latest|^\s*[\w ]*mutual fund\s*$|^monthly portfolio|^portfolio statement|"
+                      r"inter scheme|call options|per the latest|risk of the scheme|^\s*[\w ]*mutual fund\s*$|^monthly portfolio|^portfolio statement|"
                       r"^(direct|regular) plan|as a percentage|market value of|suitable for|investors should", re.I)
 
 
@@ -277,6 +277,10 @@ def title_names(rows, start: int, h: int, sheet: str) -> list[str]:
                 out.append(t)
                 if re.match(r"\s*(name of (the )?)?scheme( name)?\s*[:\-]", c, re.I):
                     said.add(t)
+    if not out and rows:                                # an index fund whose title leaves out the word "fund"
+        t = clean_title(next((txt(c) for c in rows[0] if txt(c)), ""))
+        if 12 <= len(t) <= 90 and re.search(r"\bindex\b", t, re.I) and not NOT_NAME.search(t):
+            out.append(t + " Fund")
     out.sort(key=lambda t: t not in said)               # a line that says "Scheme: ..." comes first
     return out[:5]
 
@@ -542,7 +546,8 @@ def parse_sheet(sheet: str, rows) -> list[dict]:
         for eh, eend, ecol in extras:
             if h < eh < nxt:
                 drows, _, _ = parse_block(rows, eh, eend, ecol, force_scale=scale)
-                shorts += [[r[0], r[5]] for r in drows if (r[5] or 0) < 0 and re.search(r"fut|short", r[0], re.I)]
+                side = any(re.fullmatch(r"long\s*/\s*short", txt(c).strip(), re.I) for c in rows[eh])     # a "Long/Short" column
+                shorts += [[r[0], r[5]] for r in drows if (r[5] or 0) < 0 and (side or re.search(r"fut|short", r[0], re.I))]
         if not shorts:                                # a column on the share's own line: "derivative exposure as % to net assets"
             k = next((i for i, c in enumerate(rows[h]) if re.search(r"derivative exposure.*%", txt(c), re.I)), None)
             if k is not None and col_name(rows, h) is not None:
@@ -577,6 +582,30 @@ def parse_sheet(sheet: str, rows) -> list[dict]:
     return out
 
 
+def notes_shorts(sheets) -> list:
+    """'Disclosure in Derivatives | Quantity | Market Value | % to net assets' on a notes sheet: futures sold (quantity below zero)."""
+    out = []
+    for _, rows in sheets:
+        for h, r in enumerate(rows):
+            cells = [txt(c).lower() for c in r]
+            if not any("disclosure in derivatives" in c for c in cells):
+                continue
+            q = next((i for i, c in enumerate(cells) if c.startswith("quantity")), None)
+            k = next((i for i, c in enumerate(cells) if re.search(r"% ?to net", c)), None)
+            n = next(i for i, c in enumerate(cells) if "disclosure in derivatives" in c)
+            if q is None or k is None:
+                continue
+            for x in rows[h + 1:]:
+                if not txt(x[n]):
+                    break
+                a, b = num(x[q]) if q < len(x) else None, num(x[k]) if k < len(x) else None
+                if a is not None and b and a < 0:
+                    out.append([txt(x[n])[:90], -abs(b)])
+    if out and sum(-x[1] for x in out) < 1.5:           # given as fractions of 1
+        out = [[n, w * 100] for n, w in out]
+    return [[n, round(w, 4)] for n, w in out]
+
+
 def parse_file(path: Path) -> list[dict]:
     res = []
     for fname, data in files_in(path):
@@ -588,6 +617,9 @@ def parse_file(path: Path) -> list[dict]:
                 for s in parse_sheet(sn, rows):
                     s["src"] = fname.split("/")[-1][:120]
                     mine.append(s)
+            whole = [x for x in mine if x["ok"]]
+            if len(whole) == 1 and not whole[0]["shorts"]:
+                whole[0]["shorts"] = notes_shorts(sheets)
             for s in mine:
                 extra = [idx.get(s["sheet"].strip().lower())]
                 if len({x["sheet"] for x in mine if x["ok"]}) <= 1:

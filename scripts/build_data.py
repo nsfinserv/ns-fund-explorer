@@ -441,6 +441,12 @@ def main():
         if key not in cand or score > cand[key][0] or (score == cand[key][0] and len(s["name"]) < len(cand[key][1]["name"])):
             cand[key] = (score, s)
     schemes = [s for _, s in cand.values()]
+    # schemes on AMFI's list of which no regular growth plan is shown, to check that nothing is lost
+    shown, left_out = {(s["amc"], dedupe_key(s["name"])) for s in schemes}, defaultdict(list)
+    for s in latest:
+        k = (s["amc"], dedupe_key(s["name"]))
+        if k not in shown and group_of(s["category"]) != "ETFs" and (data_date - dt.date.fromisoformat(s["date"])).days <= 30:
+            left_out[k].append(s["name"])
 
     # ---- categories (index funds, ETFs and FoFs are split by asset type so like is ranked with like)
     KLAB = {"e": "equity", "d": "debt", "o": "gold, silver and global"}
@@ -480,10 +486,12 @@ def main():
     funds, details, monthly, month_nav = [], {}, {}, {}
     day_moves = []
     fixes_total = 0
+    short_history = []
     for s in schemes:
         code = int(s["code"])
         res = con.execute("SELECT d, nav FROM nav WHERE code=? ORDER BY d", (code,)).fetchall()
         if len(res) < 30:
+            short_history.append([s["amc"], s["name"], len(res)])
             continue
         arr = np.array(res, dtype=float)
         d = arr[:, 0].astype(np.int64)
@@ -727,6 +735,8 @@ def main():
     for cid, payload_p in by_cat_p.items():          # one file per category keeps requests and files few
         write_json(out_dir_p / f"{cid}.json", payload_p)
     pmonths = sorted({v["month"] for v in prep["amcs"].values() if v.get("matched")})
+    prep["left_out"] = [[a, k, v[:6]] for (a, k), v in sorted(left_out.items())]
+    prep["short_history"] = short_history
     write_json(SITE_DATA / "portfolio_report.json", prep, compact=False)
     print(f"portfolios: {len(psum)} funds matched; unmatched schemes in AMC files: {len(prep['unmatched'])}")
 

@@ -150,6 +150,7 @@ jobs:
             openssl pkey -pubin -in /tmp/claude-public.pem -noout
           fi
           mkdir -p site/check
+          cp data/store/marketcap.json site/check/ || true
           tar -czf /tmp/data.tgz -C site data check
           openssl rand -out /tmp/k.bin 32
           openssl enc -aes-256-cbc -pbkdf2 -salt -in /tmp/data.tgz -out /tmp/data.tgz.enc -pass file:/tmp/k.bin
