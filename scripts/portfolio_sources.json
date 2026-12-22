@@ -77,14 +77,15 @@
    "url": "https://bandhanmutual.com/statutory-disclosures/scheme-portfolios/monthly-half-yearly",
    "steps": [
     {
-     "wait": 5000
+     "wait": 9000
     },
     {
      "each": "button.w-full.flex.justify-between",
      "nth": 2,
-     "options": "[role=option], ul li:has-text('Bandhan')",
+     "options": "li.cursor-pointer:has-text('Bandhan')",
      "skip": "fixed term|series \\d|\\betf\\b",
-     "file": "a:has-text('{Month} {YYYY}'), div.cursor-pointer:has-text('{Month} {YYYY}')"
+     "file": "div.w-fit:has-text('{Month} {YYYY}')",
+     "pause": 1800
     }
    ]
   },
