@@ -94,6 +94,7 @@ MONTH_FUT = re.compile(r"\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-
 
 def _nm(x: str) -> str:
     x = MONTH_FUT.sub("", x or "")
+    x = re.sub(r"\s+\d{1,2}[/-]\d{1,2}[/-](20)?\d{2}\s*$", "", x)          # 'Bajaj Finance Limited 29/12/2026' is a future
     x = re.sub(r"\b(futures?|fut|limited|ltd|the|stock|short)\b|[.,()&']", " ", x.lower())
     return " ".join(x.split())
 
@@ -104,7 +105,8 @@ def net_arbitrage(rows: list, shorts: list) -> tuple[list, float]:
     in a derivatives table. Either way, move the hedged part out of equity into one 'arbitrage'
     figure. Returns (rows with adjusted weights, arbitrage % of the fund)."""
     rows = [list(r) for r in rows]
-    arb = sum(r[5] for r in rows if r[7] == "arb" and r[5])
+    held = [r[5] for r in rows if r[7] == "arb" and r[5]]
+    arb = sum(w for w in held if w > 0)                 # the futures sold can stand in the same list, below zero
     if not shorts:
         return rows, arb
     eq_idx = {}
@@ -139,6 +141,13 @@ def analyse(rows: list, kv: dict, mcap: dict, shorts: list | None = None) -> dic
             mix[r[7]] += r[5]
     if arb >= 0.01:
         mix["arb"] = arb
+    # futures: bought ones are shown; the value of sold ones, where the file counts it as cash, is taken out again
+    sold = sum(r[5] for r in rows if r[7] == "deriv" and (r[5] or 0) < 0)
+    bought = sum(r[5] for r in rows if r[7] == "deriv" and (r[5] or 0) > 0)
+    if bought >= 0.05:
+        mix["deriv"] = bought
+    if sold < -0.05 and sum(mix.values()) > 101.5 and mix.get("cash", 0) + sold > -5:
+        mix["cash"] += sold
     sec_rows = [r for r in rows if r[7] in SECURITY and (r[5] or 0) > 0.004]
     sec_rows.sort(key=lambda r: -r[5])
     stocks = [r for r in sec_rows if r[7] in ("eq", "feq")]
