@@ -12,7 +12,7 @@ start)
   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:4096 -out "$W/key.pem" 2>/dev/null
   PUB=$(openssl pkey -in "$W/key.pem" -pubout | base64 | tr -d '\n')
   OLD=$(gh api "$R/actions/workflows/private-analysis.yml/runs?per_page=1&branch=fund-data" --jq '.workflow_runs[0].id // 0')
-  gh api -X POST "$R/actions/workflows/private-analysis.yml/dispatches" -f ref=fund-data -f "inputs[public_key]=$PUB"
+  gh api -X POST "$R/actions/workflows/private-analysis.yml/dispatches" -f ref=fund-data -f "inputs[public_key]=$PUB" -f "inputs[files_only]=${FILES_ONLY:-false}"
   for _ in $(seq 1 24); do sleep 5; ID=$(gh api "$R/actions/workflows/private-analysis.yml/runs?per_page=1&branch=fund-data" --jq '.workflow_runs[0].id // 0'); [ "$ID" != "$OLD" ] && break; done
   [ "$ID" != "$OLD" ] || { echo "FAILED: the job did not start"; exit 1; }
   echo "$ID" > "$W/run"; echo "STARTED $ID" ;;
