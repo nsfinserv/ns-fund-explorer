@@ -260,7 +260,7 @@ def words(t: str) -> str:
     y, m = map(int, expected_month().split("-"))
     full = dt.date(y, m, 1).strftime("%B")
     fy = f"{y}-{y + 1}" if m > 3 else f"{y - 1}-{y}"
-    for k, v in {"{Month}": full, "{Mon}": full[:3], "{YYYY}": str(y), "{MM}": f"{m:02d}", "{YY}": str(y)[2:], "{FY}": fy}.items():
+    for k, v in {"{Month}": full, "{Mon}": full[:3], "{YYYY}": str(y), "{MM}": f"{m:02d}", "{YY}": str(y)[2:], "{FY}": fy, "{FYS}": fy.replace("-", " ?- ?")}.items():
         t = t.replace(k, v)
     return t
 
@@ -337,6 +337,17 @@ def click_and_catch(page, loc, label: str, w) -> int:
     return len(w.caught) - n0
 
 
+def gather(page, w) -> int:
+    n0 = len(w.caught)
+    have = {u for u, _ in w.caught}
+    for u, t in page.evaluate(HARVEST_JS):
+        u = urljoin(page.url, u)
+        if FILE_RE.search(u) and u not in have:
+            have.add(u)
+            w.caught.append((u, t))
+    return len(w.caught) - n0
+
+
 def run_steps(page, steps: list[dict], w) -> list[str]:
     did = []
     for st in steps:
@@ -359,6 +370,25 @@ def run_steps(page, steps: list[dict], w) -> list[str]:
                 n = sum(click_and_catch(page, loc.nth(i), words(st.get("label", "monthly portfolio {Month} {YYYY}")), w)
                         for i in range(min(loc.count(), st.get("max", 60))))
                 did.append(f"caught {n} of {loc.count()}")
+            elif "pages" in st or "tabs" in st:             # page 1, 2, 3 ... or one tab after another, keeping the links of each
+                total = gather(page, w)
+                for i in range(st.get("max", 12) if "pages" in st else len(st["tabs"])):
+                    if "pages" in st:
+                        loc = page.locator(st["pages"])
+                    else:
+                        loc = page.get_by_text(re.compile(r"^\s*" + re.escape(st["tabs"][i]) + r"\s*$", re.I))
+                    vis = next((loc.nth(k) for k in range(min(loc.count(), 12)) if loc.nth(k).is_visible()), None)
+                    if vis is None:
+                        if "pages" in st:
+                            break
+                        continue
+                    vis.click(timeout=6000)
+                    settle(page, st.get("pause", 2500))
+                    new = gather(page, w)
+                    total += new
+                    if "pages" in st and not new:
+                        break
+                did.append(f"{total} links over pages/tabs")
             elif "each" in st:                              # one scheme at a time from a drawn list
                 btn = page.locator(st["each"]).nth(st.get("nth", 0))
                 btn.click(timeout=8000)
@@ -516,6 +546,9 @@ def download(ctx, url: str, referer: str, dest: Path) -> bool:
 
 def fname_for(url: str, i: int) -> str:
     n = unquote(urlparse(url).path.rsplit("/", 1)[-1]) or f"file{i}"
+    if not FILE_RE.search(n):                             # viewfile.php?file=NJ-MF-Monthly-Portfolio...xlsx
+        q = re.search(r"[^=&/?]+\.(?:xlsx|xlsm|xlsb|xls|zip)", unquote(urlparse(url).query), re.I)
+        n = q.group(0) if q else f"{i:03d}_{n}.xlsx"
     n = re.sub(r"[^\w.\- ]+", "_", n)[:140]
     return n
 
@@ -531,6 +564,8 @@ def pending(state: dict) -> list[dict]:
 
     def have(a):
         m = state.get(a["slug"], {}).get("month", "")
+        if state.get(a["slug"], {}).get("rev", 0) != a.get("rev", 0):      # the way we read this site was improved
+            return False
         return exp <= m <= now        # a month after today is a misread date, not a download
     return [a for a in CFG["amcs"] if not have(a)]
 
@@ -562,6 +597,10 @@ def run(diagnose: bool = False, only: str | None = None):
             try:
                 notes: list[str] = []
                 cands = harvest(page, amc, notes)
+                if not cands and "site refuses robots" not in notes:
+                    page.close()
+                    page = ctx.new_page()
+                    cands = harvest(page, amc, notes)
             except Exception as e:  # noqa: BLE001
                 log(f"[pf] {amc['name']}: page did not load ({str(e)[:120]})")
                 st.update({"checked": dt.date.today().isoformat(), "error": "page did not load"})
@@ -597,7 +636,7 @@ def run(diagnose: bool = False, only: str | None = None):
             if len(months) > 1 and not have_month(slug, months[1]):
                 want.append(months[1])
             for m in want:
-                if have_month(slug, m):
+                if have_month(slug, m) and st.get("rev", 0) == amc.get("rev", 0):
                     continue
                 urls = by_month[m][:250]
                 d = RAW / slug / m
@@ -615,6 +654,8 @@ def run(diagnose: bool = False, only: str | None = None):
                     d.rmdir()
             st.update({"checked": dt.date.today().isoformat(), "month": months[0] if have_month(slug, months[0]) else st.get("month", ""),
                        "error": None if have_month(slug, months[0]) else "download failed"})
+            if not st["error"]:
+                st["rev"] = amc.get("rev", 0)
             page.close()
             save_state(state)
         browser.close()

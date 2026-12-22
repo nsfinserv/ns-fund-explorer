@@ -95,11 +95,12 @@ jobs:
           from pathlib import Path
           rep = json.loads(next(Path("site").rglob("portfolio_report.json")).read_text())
           low = {a for a, v in rep["amcs"].items() if v["matched"] < 3}
+          look = set((Path("scripts") / "look.txt").read_text().split()) if Path("scripts/look.txt").exists() else set()
           total = 0
           for src in sorted(Path("data/raw/portfolios").glob("*/*/_source.json")):
-              if json.loads(src.read_text())["amc"] in low:
-                  for f in sorted(src.parent.iterdir())[:12]:
-                      if total + f.stat().st_size < 30_000_000:
+              if json.loads(src.read_text())["amc"] in low or (src.parent.parent.name in look and src.parent == sorted(src.parent.parent.iterdir())[-1]):
+                  for f in sorted(src.parent.iterdir())[:16]:
+                      if total + f.stat().st_size < 160_000_000 and f.stat().st_size < 45_000_000:
                           total += f.stat().st_size
                           to = Path("site/check/raw") / src.parent.parent.name / src.parent.name
                           to.mkdir(parents=True, exist_ok=True)
@@ -130,7 +131,8 @@ jobs:
           openssl enc -aes-256-cbc -pbkdf2 -salt -in /tmp/data.tgz -out /tmp/data.tgz.enc -pass file:/tmp/k.bin
           openssl pkeyutl -encrypt -pubin -inkey /tmp/claude-public.pem -pkeyopt rsa_padding_mode:oaep -in /tmp/k.bin -out /tmp/key.enc
           rm -f /tmp/k.bin /tmp/data.tgz
-          ls -l /tmp/data.tgz.enc /tmp/key.enc
+          split -b 45M -d /tmp/data.tgz.enc /tmp/data.tgz.enc.
+          ls -l /tmp/data.tgz.enc* /tmp/key.enc
 
       - name: Save the locked file to the private-analysis branch
         env:
@@ -138,7 +140,7 @@ jobs:
         run: |
           mkdir /tmp/locked && cd /tmp/locked
           git init -q -b private-analysis
-          cp /tmp/data.tgz.enc /tmp/key.enc .
+          cp /tmp/data.tgz.enc.* /tmp/key.enc .
           printf 'Locked (encrypted) fund analysis data for Claude. Not a website.\nBuilt: %s\n' "$(date -u)" > README.md
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

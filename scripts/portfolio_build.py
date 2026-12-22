@@ -236,34 +236,50 @@ def attach(funds: list[dict], amcs: list[str]) -> tuple[dict, dict, dict]:
         if not months:
             return
         cur_m = months[0]
-        prev_m = months[1] if len(months) > 1 else None
-        prev_by_name = {}
-        if prev_m:
-            for pay in store[key][prev_m]:
+
+        def named(s):
+            """The fund this portfolio belongs to, from every name the file gives it. (id, score, name)"""
+            best = (None, 0.0, s["name"])
+            for nm in s.get("names") or [s["name"]]:
+                fid, sc = best_match(nm, cands, amc_name, threshold=0.72 if amc_name else 0.85)
+                if fid is not None and sc > best[1] + 1e-9:
+                    best = (fid, sc, nm)
+            return best
+
+        def by_fund(m):
+            """{fund id: scheme} for one month, closest name first, then the fuller list."""
+            got = {}
+            for pay in store[key].get(m, []):
                 for s in pay["schemes"]:
-                    prev_by_name.setdefault(s["name"].lower(), s)
-        hit = 0
-        for pay in store[key][cur_m]:
-            for s in pay["schemes"]:
-                fid, sc = best_match(s["name"], cands, amc_name, threshold=0.72 if amc_name else 0.85)
-                if fid is None:
-                    report["unmatched"].append([amc_name or "inbox", s["name"], round(sc, 2)])
-                    continue
-                if fid in detail:                       # keep the closer name; for the same name, the fuller list
-                    old = (detail[fid]["_sc"], detail[fid]["n"])
-                    if old >= (round(sc, 3), len([r for r in s["rows"] if r[7] in SECURITY])):
+                    fid, sc, nm = named(s)
+                    if fid is None:
+                        if m == cur_m:
+                            report["unmatched"].append([amc_name or "inbox", s["name"], 0])
                         continue
+                    if not s.get("ok", True):
+                        if m == cur_m:
+                            report.setdefault("not100", []).append([amc_name or "inbox", s["name"], s.get("sum")])
+                        continue
+                    rank = (round(sc, 3), len([r for r in s["rows"] if r[7] in SECURITY]))
+                    if fid not in got or rank > got[fid][0]:
+                        got[fid] = (rank, s, nm)
+            return got
+
+        hit = 0
+        newest = by_fund(cur_m)
+        older = by_fund(months[1]) if len(months) > 1 else {}
+        use = {**{k: (v, months[1], None) for k, v in older.items()}, **{k: (v, cur_m, older.get(k)) for k, v in newest.items()}}
+        for fid, ((rank, s, nm), m, before) in use.items():
+            if True:
+                sc = rank[0]
                 a = analyse(s["rows"], s.get("kv") or {}, mcap, s.get("shorts"))
-                a["month"] = s.get("date") or cur_m
-                a["_sc"], a["sn"] = round(sc, 3), s["name"][:120]
+                a["month"] = s.get("date") or m
+                a["_sc"], a["sn"] = round(sc, 3), nm[:120]
                 if s.get("prc"):
                     a["prc"] = s["prc"]
                 a["src"] = (amc_name or "Uploaded file") + ": " + (s.get("src") or "")
-                p = prev_by_name.get(s["name"].lower())
-                if p is None and prev_m:
-                    names = {k: v["name"] for k, v in prev_by_name.items()}
-                    k2, _ = best_match(s["name"], names, amc_name, threshold=0.9)
-                    p = prev_by_name.get(k2) if k2 else None
+                p = before[1] if before else None
+                prev_m = months[1] if len(months) > 1 else None
                 if p:
                     ch = changes(s["rows"], p["rows"])
                     if ch:

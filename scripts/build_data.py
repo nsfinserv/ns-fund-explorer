@@ -431,7 +431,7 @@ def main():
     for s in latest:
         g = group_of(s["category"])
         p = plan_of(s["name"], g)
-        if not p or p not in PLANS_SHOWN:
+        if not p or p not in PLANS_SHOWN or re.search(r"discontinued", s["name"], re.I):
             continue
         if (data_date - dt.date.fromisoformat(s["date"])).days > 30:
             continue

@@ -173,13 +173,30 @@
    "name": "ICICI Prudential Mutual Fund",
    "slug": "icici-prudential",
    "url": "https://www.icicipruamc.com/news-and-media/downloads?currentTabFilter=Disclosures&&subCatTabFilter=MonthlyPortfolioDisclosures",
-   "checked": "2026-11-22 (click)"
+   "checked": "2026-11-22 (click)",
+   "rev": 1
   },
   {
    "mf_id": "42",
    "name": "Invesco Mutual Fund",
    "slug": "invesco",
-   "url": "https://invescomutualfund.com/literature-and-form?tab=Complete"
+   "url": "https://www.invescomutualfund.com/literature-forms/monthly-holdings",
+   "steps": [
+    {
+     "wait": 3000
+    },
+    {
+     "tabs": [
+      "Equity",
+      "Fixed Income",
+      "Fund of Funds",
+      "Hybrid",
+      "Index Funds"
+     ],
+     "pause": 3500
+    }
+   ],
+   "rev": 1
   },
   {
    "mf_id": "70",
@@ -221,7 +238,27 @@
    "mf_id": "16",
    "name": "JM Financial Mutual Fund",
    "slug": "jm-financial",
-   "url": "https://www.jmfinancialmf.com/downloads/Portfolio-Disclosure"
+   "url": "https://www.jmfinancialmf.com/downloads/Portfolio-Disclosure",
+   "steps": [
+    {
+     "wait": 2500
+    },
+    {
+     "css_select": "#subcategory-select",
+     "option": "^monthly portfolio",
+     "wait": 2500
+    },
+    {
+     "css_select": "#financial-year-select",
+     "option": "^{FYS}$",
+     "wait": 3000
+    },
+    {
+     "pages": "li.ant-pagination-next:not(.ant-pagination-disabled)",
+     "max": 8
+    }
+   ],
+   "rev": 1
   },
   {
    "mf_id": "17",
@@ -270,7 +307,17 @@
    "mf_id": "45",
    "name": "Mirae Asset Mutual Fund",
    "slug": "mirae-asset",
-   "url": "https://www.miraeassetmf.co.in/downloads/portfolio"
+   "url": "https://www.miraeassetmf.co.in/downloads/portfolio",
+   "steps": [
+    {
+     "wait": 3000
+    },
+    {
+     "pages": "#nav-portfolio-tab1 li.page-item.next:not(.disabled) a",
+     "max": 14
+    }
+   ],
+   "rev": 1
   },
   {
    "mf_id": "89",
@@ -301,7 +348,8 @@
    "mf_id": "73",
    "name": "NJ Mutual Fund",
    "slug": "nj",
-   "url": "https://downloads.njmutualfund.com/njmf_download.php?nme=127"
+   "url": "https://downloads.njmutualfund.com/njmf_download.php?nme=127",
+   "rev": 1
   },
   {
    "mf_id": "78",

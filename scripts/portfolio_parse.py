@@ -245,6 +245,87 @@ def scheme_title(rows, start: int, end: int, sheet: str) -> tuple[str, dt.date |
     return name, date
 
 
+NOT_NAME = re.compile(r"investment manager|asset management|\(live schemes\)|riskometer|risk class|benchmark|scheme can take|"
+                      r"^(back|sr|sl)\b|registered office|e-?mail|website|www\.|^mutual fund units|^units? of|^scheme code|"
+                      r"inter scheme|call options|per the latest|^\s*[\w ]*mutual fund\s*$|^monthly portfolio|^portfolio statement|"
+                      r"^(direct|regular) plan|as a percentage|market value of|suitable for|investors should", re.I)
+
+
+def clean_title(t: str) -> str:
+    """The scheme name out of a title cell that may also hold the description, the date or 'portfolio statement of'."""
+    t = txt(t)
+    m = re.search(r"(?:portfolio(?: statement)?|statement|disclosure)s?\s+(?:of|for|-|:)\s+(.+?)\s*(?:as (?:on|at|of)\b|for the (?:month|period)|$)", t, re.I)
+    if m and re.search(r"fund|etf|fof|plan", m.group(1), re.I):
+        t = m.group(1)
+    t = re.sub(r"^\s*(?:total\s*:\s*)?(?:name of (?:the )?scheme|scheme(?: name)?)\s*[:\-]\s*", "", t, flags=re.I)
+    t = re.split(r"\s*[\-\u2013(,:]*\s*\(?\s*\b(?:an?|the)?\s*open[\s-]*ended\b|\s*[\-\u2013(]+\s*an?\s+(?:equity|debt|hybrid|index|fund of)|"
+                 r"\s*\(?\b(?:erstwhile|formerly|earlier known|previously)\b", t, flags=re.I)[0]
+    t = re.split(r"\s+(?:portfolio )?as (?:on|at) ", t, flags=re.I)[0]
+    return t.strip(" :-\u2013(.,")
+
+
+def title_names(rows, start: int, h: int, sheet: str) -> list[str]:
+    """Every cell above the table that could be the scheme's name, nearest to the top first."""
+    out, said = [], set()
+    for r in rows[start:h]:
+        for c in [c for c in r if txt(c)][:4]:
+            if not isinstance(c, str):
+                continue
+            t = clean_title(c)
+            if 6 <= len(t) <= 130 and re.search(r"\b(fund|etf|fof|plan|yojana|bees|scheme)s?\b", t, re.I) and not NOT_NAME.search(t) and t not in out:
+                out.append(t)
+                if re.match(r"\s*(name of (the )?)?scheme( name)?\s*[:\-]", c, re.I):
+                    said.add(t)
+    out.sort(key=lambda t: t not in said)               # a line that says "Scheme: ..." comes first
+    return out[:5]
+
+
+def index_names(sheets: list) -> dict[str, str]:
+    """Many files start with an index: sheet code -> scheme name."""
+    codes = {txt(sn).lower().strip() for sn, _ in sheets}
+    out = {}
+    for sn, rows in sheets[:3] + [x for x in sheets[3:] if re.search(r"index|scheme|list|summary", x[0], re.I) and len(x[1]) < 400]:
+        found = {}
+        for r in rows[:400]:
+            cells = [txt(c) for c in r if txt(c)]
+            code = next((c for c in cells if c.lower() in codes and len(c) <= 31), None)
+            name = next((clean_title(c) for c in cells if c != code and len(c) > 8 and re.search(r"fund|etf|fof|plan|scheme", c, re.I)
+                         and not NOT_NAME.search(c)), None)
+            if code and name:
+                found.setdefault(code.lower(), name)
+        if len(found) >= 2:
+            for k, v in found.items():
+                out.setdefault(k, v)
+    return out
+
+
+def file_title(fname: str) -> str:
+    """'Monthly HDFC Arbitrage Fund - 30 November 2026.xlsx' -> 'HDFC Arbitrage Fund'"""
+    n = re.sub(r"\.(xlsx|xlsm|xlsb|xls)$", "", fname.split("/")[-1], flags=re.I)
+    n = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", n.replace("_", " "))
+    n = re.sub(r"\b(in mf|monthly|portfolio|report|statement|disclosures?|of schemes?|as on|final|sebi)\b", " ", n, flags=re.I)
+    n = re.sub(r"\b\d{1,2}(st|nd|rd|th)?\b[ -]*(?=(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec))|"
+               r"\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b[ ,-]*(\d{1,2}[ ,-]+)?(20)?\d{2}\b|\b\d{6,}\b|\b[0-9a-f]{10}\b", " ", n, flags=re.I)
+    n = re.sub(r"\s+", " ", n).strip(" -.,")
+    return n if re.search(r"fund|etf|fof", n, re.I) else ""
+
+
+def fits(rows: list) -> bool:
+    """A portfolio is only believed when its weights add up to about 100% of the fund."""
+    pos = sum(x[5] for x in rows if (x[5] or 0) > 0)
+    net = sum(x[5] or 0 for x in rows)
+    plain = sum(x[5] or 0 for x in rows if x[7] != "deriv")
+    return any(98.5 <= v <= 101.5 for v in (net, plain, pos))
+
+
+def without_group_totals(rows: list) -> list:
+    """Some files give a total on the group's own line ('Units of Mutual Funds  97.2'), which counts it twice."""
+    if fits(rows):
+        return rows
+    keep = [x for x in rows if x[1] or x[3] or x[7] == "deriv" or CASH_NAME_RE.search(x[0]) or not any(rx.search(x[0]) for _, rx in SEC_RE)]
+    return keep if fits(keep) else rows
+
+
 def classify(section: str, name: str, sec: str, isin: str) -> str:
     nl, sl = name.lower(), sec.lower()
     if CASH_NAME_RE.search(nl) and not isin:
@@ -345,9 +426,9 @@ def key_values(rows, start: int, end: int) -> dict:
 
 # SEBI potential risk class (PRC). A debt scheme's official description says it in words, for example
 # "... relatively high interest rate risk and moderate credit risk" = B-III. Some files print the class itself.
-_LV = r"(relatively\s+low|relatively\s+high|low|moderate|medium|high)"
-PRC_WORDS = re.compile(_LV + r"\s+interest\s+rate\s+risk\s*(?:and|&|,|with)\s*(?:a\s+)?" + _LV + r"\s+credit\s+risk", re.I)
-PRC_WORDS2 = re.compile(_LV + r"\s+credit\s+risk\s*(?:and|&|,|with)\s*(?:a\s+)?" + _LV + r"\s+interest\s+rate\s+risk", re.I)
+_LV = r"((?:relatively\s+)?(?:low|moderate|medium|high))"
+PRC_WORDS = re.compile(_LV + r"\s+interest\s+(?:rate\s+)?risk\s*(?:and|&|,|with)?\s*(?:a\s+)?" + _LV + r"\s+credit\s+(?:risk|fund)", re.I)
+PRC_WORDS2 = re.compile(_LV + r"\s+credit\s+risk\s*(?:and|&|,|with)?\s*(?:a\s+)?" + _LV + r"\s+interest\s+(?:rate\s+)?risk", re.I)
 PRC_CODE = re.compile(r"^\W*(?:class\s*)?([ABC])\s*[-\u2013 ]\s*(I{1,3})\W*$")
 
 
@@ -392,17 +473,25 @@ def parse_sheet(sheet: str, rows) -> list[dict]:
             continue
         blocks.append((h, hold, total, scale))
     out = []
+    last = -1
     for n, (h, hold, total, scale) in enumerate(blocks):
         nxt = blocks[n + 1][0] if n + 1 < len(blocks) else len(rows)
         kv_end = nxt - 14 if n + 1 < len(blocks) else len(rows)
+        start = max(0, h - 14, last)
         name, date = scheme_title(rows, h, h, sheet)
+        names = title_names(rows, start, h, sheet)
+        last = h + 1 + len(hold)                      # the next title starts after these holdings
+        hold = without_group_totals(hold)
+        total = sum(x[5] for x in hold if (x[5] or 0) > 0)
         # futures sold against shares the fund holds (arbitrage / hedging), from the main table or a derivatives table
         shorts = [[r[0], r[5]] for r in hold if r[7] == "deriv" and (r[5] or 0) < 0]
         for eh, eend, ecol in extras:
             if h < eh < nxt:
                 drows, _, _ = parse_block(rows, eh, eend, ecol, force_scale=scale)
                 shorts += [[r[0], r[5]] for r in drows if (r[5] or 0) < 0 and re.search(r"fut|short", r[0], re.I)]
-        out.append({"name": name, "date": date.isoformat() if date else None, "sheet": sheet,
+        for x in hold:
+            x[0] = re.sub(r"^(EQ|NCD|CP|CD|TB|GS|SD|MF|ZCB|PTC|FRB|BOND) - (?=\S)", "", x[0])
+        out.append({"name": names[0] if names else name, "names": names, "ok": fits(hold), "row": h, "date": date.isoformat() if date else None, "sheet": sheet,
                     "rows": hold, "sum": round(total, 2), "kv": key_values(rows, h, max(h + 1, kv_end)),
                     "shorts": shorts})
         above = prc_of(rows[max(0, h - 14): h])
@@ -416,16 +505,29 @@ def parse_file(path: Path) -> list[dict]:
     res = []
     for fname, data in files_in(path):
         try:
-            for sn, rows in sheets_of(data, fname):
+            sheets = list(sheets_of(data, fname))
+            idx = index_names(sheets) if len(sheets) > 1 else {}
+            mine = []
+            for sn, rows in sheets:
                 for s in parse_sheet(sn, rows):
                     s["src"] = fname.split("/")[-1][:120]
-                    res.append(s)
+                    mine.append(s)
+            for s in mine:
+                extra = [idx.get(s["sheet"].strip().lower())]
+                if len({x["sheet"] for x in mine if x["ok"]}) <= 1:
+                    extra.append(file_title(fname))
+                if sum(x["sheet"] == s["sheet"] for x in mine) == 1 and len(s["sheet"]) > 8:
+                    extra.append(s["sheet"])
+                s["names"] = list(dict.fromkeys(([extra[0]] if extra[0] else []) + s["names"] + [e for e in extra[1:] if e]))[:6]
+                if s["names"]:
+                    s["name"] = s["names"][0]
+            res += mine
         except Exception as e:  # noqa: BLE001
             print(f"[parse] could not read {fname}: {e}")
     # same scheme twice (consolidated + single files): keep the fuller one
     best = {}
     for s in res:
-        k = (s["name"].lower(), s["date"])
+        k = (s["src"], s["sheet"], s.pop("row"))
         if k not in best or len(s["rows"]) > len(best[k]["rows"]):
             best[k] = s
     return list(best.values())
@@ -438,6 +540,15 @@ def real_month(m: str | None) -> bool:
     if not m or not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", m):
         return False
     return m <= dt.date.today().strftime("%Y-%m")
+
+
+def name_month(src: str) -> str | None:
+    from portfolio_fetch import month_guess, month_in
+    return month_in(src) or month_guess(src)
+
+
+def months_between(a: str, b: str) -> int:
+    return abs((int(a[:4]) - int(b[:4])) * 12 + int(a[5:7]) - int(b[5:7]))
 
 
 def month_of(schemes: list[dict], fallback: str | None) -> str | None:
@@ -467,17 +578,25 @@ def parse_all() -> int:
                 for f in sorted(mdir.iterdir()):
                     if f.is_file() and f != marker:
                         schemes += parse_file(f)
-                m = month_of(schemes, mdir.name)   # the files' own "as on" date decides the month
-                marker.write_text(m or "")
-                if not m:
-                    print(f"[parse] {amc_dir.name} {mdir.name}: no usable month, skipped")
-                    continue
+                marker.write_text(mdir.name)
                 meta = json.loads((mdir / "_source.json").read_text()) if (mdir / "_source.json").exists() else {}
-                out = STORE / m / f"{amc_dir.name}.json"
-                out.parent.mkdir(parents=True, exist_ok=True)
-                out.write_text(json.dumps({"amc": meta.get("amc", amc_dir.name), "month": m,
-                                           "files": meta.get("files", []), "schemes": schemes}, separators=(",", ":")))
-                print(f"[parse] {amc_dir.name} {mdir.name}: {len(schemes)} schemes" + (f" (dated {m})" if m != mdir.name else ""))
+                groups = {}
+                for x in schemes:                  # each scheme's own "as on" date decides its month
+                    m = (x.get("date") or "")[:7] or name_month(x["src"]) or mdir.name
+                    groups.setdefault(m, []).append(x)
+                for m, part in sorted(groups.items()):
+                    if not real_month(m) or months_between(m, mdir.name) > 2:
+                        print(f"[parse] {amc_dir.name} {mdir.name}: {len(part)} old schemes dated {m} left out")
+                        continue
+                    out = STORE / m / f"{amc_dir.name}.json"
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    if m != mdir.name and out.exists():
+                        have = json.loads(out.read_text())["schemes"]
+                        seen = {(x["src"], x["sheet"], x["name"]) for x in part}
+                        part += [x for x in have if (x["src"], x["sheet"], x["name"]) not in seen]
+                    out.write_text(json.dumps({"amc": meta.get("amc", amc_dir.name), "month": m,
+                                               "files": meta.get("files", []), "schemes": part}, separators=(",", ":")))
+                    print(f"[parse] {amc_dir.name} {mdir.name}: {len(part)} schemes for {m}, {sum(x['ok'] for x in part)} add up to 100%")
                 done += 1
     if INBOX.exists():
         files = [p for p in INBOX.rglob("*") if p.is_file() and p.suffix.lower() in EXCEL + (".zip",)]
