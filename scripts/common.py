@@ -226,41 +226,53 @@ _OPTION_WORD = re.compile(r"growth|idcw|idwc|dividend|bonus|payout|reinvest|inco
 
 
 def complete_names(schemes: list[dict]) -> list[str]:
-    """AMFI leaves the Plan and Option columns empty for some funds. Say what they are where it is certain:
+    """AMFI leaves the Plan and Option columns empty for some funds. Say what they are, only where it is certain.
 
-    * a plan without an option, and no reinvestment ISIN: the growth option
-    * only the bare fund name, on exactly two lines with today's NAV and no reinvestment ISIN: these are the growth
-      options of the direct and the regular plan. Both hold the same portfolio and the direct plan costs less, so the
-      lower NAV is the regular plan. With equal NAVs, or any other number of lines, nothing is assumed.
+    A growth option has an ISIN in the first column and none for reinvestment. Nothing is touched where AMFI itself
+    names a growth line for that fund and plan (the bare lines are then old plans).
+    * a plan without an option: the growth option
+    * the bare fund name on exactly two such lines of the same day: the growth options of the direct and the regular
+      plan. Both hold the same portfolio and the direct plan costs less, so the lower NAV is the regular plan.
+      The regular plan may stand there twice (NAVs within 0.1%); then the older code is used.
     """
-    def no_reinvest(s):
-        return len((s.get("isin2") or "").strip()) != 12
+    def growth_line(s):
+        return len((s.get("isin") or "").strip()) == 12 and len((s.get("isin2") or "").strip()) != 12
 
-    changed = []
+    changed, bare, only_plan, named = [], {}, [], set()
     newest = max((s["date"] for s in schemes), default="")
-    bare = {}
+    near = (dt.date.fromisoformat(newest) - dt.timedelta(days=10)).isoformat() if newest else ""
     for s in schemes:
         s["name"] = _SEG_NOTE.sub("", s["name"])
-        plan = re.search(r"\b(direct|regular)\b", s["name"], re.I)
-        if group_of(s["category"]) == "ETFs" or _OPTION_WORD.search(_DIV_NAME.sub("divd", s["name"])) or not no_reinvest(s):
+        if group_of(s["category"]) == "ETFs":
             continue
-        if plan:
+        low = _DIV_NAME.sub("divd", s["name"])
+        plan = re.search(r"\b(direct|regular) plan\b", low, re.I)
+        base = (s["amc"], re.split(r"\s+-\s+(?=direct|regular)", s["name"], flags=re.I)[0].strip().lower())
+        if plan and _GROWTH.search(low[plan.start():]) and not re.search(r"discontinued", low, re.I):
+            named.add((*base, plan.group(1).lower()))
+        elif _OPTION_WORD.search(low) or not growth_line(s):
+            continue
+        elif plan:
+            only_plan.append((base, plan.group(1).lower(), s))
+        elif s["date"] >= near:
+            bare.setdefault(base, []).append(s)
+    for base, plan, s in only_plan:
+        if (*base, plan) not in named:
             s["name"] += " - Growth"
             changed.append(s["name"])
-        elif s["date"] == newest:
-            bare.setdefault((s["amc"], s["category"], s["name"].strip().lower()), []).append(s)
-    for two in bare.values():
-        two.sort(key=lambda s: s["nav"])
-        if len(two) == 2 and two[0]["nav"] < two[1]["nav"]:
-            two[0]["name"] += " - Regular Plan - Growth"
-            two[1]["name"] += " - Direct Plan - Growth"
-            changed.append(two[0]["name"])
-        elif len(two) == 1:                             # AMFI names the direct growth line in full and only this one not
-            base = two[0]["name"].strip().lower()
-            named = [x for x in schemes if x["amc"] == two[0]["amc"] and x["name"].lower().startswith(base + " - ") and _GROWTH.search(x["name"])]
-            if len(named) == 1 and _DIRECT.search(named[0]["name"]) and named[0]["date"] == newest and two[0]["nav"] < named[0]["nav"]:
-                two[0]["name"] += " - Regular Plan - Growth"
-                changed.append(two[0]["name"])
+    for base, two in bare.items():
+        if (*base, "regular") in named or len({s["date"] for s in two}) != 1:
+            continue
+        two = sorted(two, key=lambda s: s["nav"])
+        if (*base, "direct") in named:                  # only the regular line is not named
+            two = two if len(two) == 1 else []
+        elif len(two) == 3 and two[1]["nav"] <= two[0]["nav"] * 1.001 and two[2]["nav"] > two[0]["nav"] * 1.005:
+            two = [min(two[:2], key=lambda s: int(s["code"])), two[2]]
+        elif len(two) != 2 or two[0]["nav"] >= two[1]["nav"]:
+            two = []
+        for s, plan in zip(two, ("Regular", "Direct")):
+            s["name"] += f" - {plan} Plan - Growth"
+            changed.append(s["name"])
     return changed
 
 
