@@ -249,10 +249,15 @@ def attach(funds: list[dict], amcs: list[str]) -> tuple[dict, dict, dict]:
                 if fid is None:
                     report["unmatched"].append([amc_name or "inbox", s["name"], round(sc, 2)])
                     continue
-                if fid in detail and detail[fid]["n"] >= len([r for r in s["rows"] if r[7] in SECURITY]):
-                    continue
+                if fid in detail:                       # keep the closer name; for the same name, the fuller list
+                    old = (detail[fid]["_sc"], detail[fid]["n"])
+                    if old >= (round(sc, 3), len([r for r in s["rows"] if r[7] in SECURITY])):
+                        continue
                 a = analyse(s["rows"], s.get("kv") or {}, mcap, s.get("shorts"))
                 a["month"] = s.get("date") or cur_m
+                a["_sc"], a["sn"] = round(sc, 3), s["name"][:120]
+                if s.get("prc"):
+                    a["prc"] = s["prc"]
                 a["src"] = (amc_name or "Uploaded file") + ": " + (s.get("src") or "")
                 p = prev_by_name.get(s["name"].lower())
                 if p is None and prev_m:
@@ -280,7 +285,10 @@ def attach(funds: list[dict], amcs: list[str]) -> tuple[dict, dict, dict]:
         allc = {fid: n for d in by_amc.values() for fid, n in d.items() if fid not in detail}
         take("inbox", allc, None)
 
+    report["loose"] = sorted([[a["sn"], next(f["n"] for f in funds if f["id"] == fid), a["_sc"]]
+                              for fid, a in detail.items() if a["_sc"] < 0.98], key=lambda x: x[2])
     for fid, a in detail.items():
+        a.pop("_sc", None)
         s = {"pm": (a.get("month") or "")[:7], "nh": a["n"], "t10": a["t10"], "eqw": a["eq"], "cash": a["cash"]}
         caps = dict(a.get("caps") or [])
         if a["eq"] > 0 and caps:
@@ -288,5 +296,7 @@ def attach(funds: list[dict], amcs: list[str]) -> tuple[dict, dict, dict]:
                 s[short] = round(caps.get(k, 0) / a["eq"] * 100, 1)
         if a.get("ytm") is not None:
             s["ytm"] = a["ytm"]
+        if a.get("prc"):
+            s["prc"] = a["prc"]
         summary[fid] = s
     return summary, detail, report

@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from common import (DATA, RAW, SITE_DATA, amc_key, asset_kind, clean_name, dedupe_key, group_of,  # noqa: E402
+from common import (canon_category, DATA, RAW, SITE_DATA, amc_key, asset_kind, clean_name, dedupe_key, group_of,  # noqa: E402
                     horizon_for, is_legacy, match_key, num_day, open_store, plan_of, read_json,
                     sub_name, sub_rank, write_json, GROUP_ORDER)
 import ratios as RT  # noqa: E402
@@ -395,6 +395,8 @@ def main():
     latest = read_json(RAW / "latest.json")
     if not latest:
         raise SystemExit("No data/raw/latest.json. Run amfi_fetch.py daily (or make_sample.py) first.")
+    for s in latest:
+        s["category"] = canon_category(s["category"])
     sample = (RAW / "SAMPLE").exists()
     ter = (read_json(RAW / "ter.json") or {})
     aum = (read_json(RAW / "aum.json") or {})
@@ -419,7 +421,10 @@ def main():
     perf_idx = index_rows(perf_rows)
     perf_code = {str(r.get("code")): r for r in perf_rows if r.get("code")}
 
-    data_date = max(dt.date.fromisoformat(s["date"]) for s in latest)
+    _dc = defaultdict(int)
+    for s in latest:
+        _dc[s["date"]] += 1
+    data_date = dt.date.fromisoformat(max(_dc, key=lambda k: (_dc[k], k)))
 
     # ---- universe: open-ended growth options, one per fund and plan
     cand = {}

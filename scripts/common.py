@@ -49,6 +49,18 @@ def amfi_date(d: dt.date) -> str:
 _CAT_RE = re.compile(r"^(.*?Schemes?)\s*\((.+)\)\s*$", re.I)
 
 
+def _with_plan_option(parts: list[str], cols: dict[str, int]) -> str:
+    """Scheme name plus AMFI's separate Plan and Option columns, when the name does not say them."""
+    get = lambda k: re.sub(r"\s+", " ", parts[cols[k]]).strip() if k in cols and cols[k] < len(parts) else ""  # noqa: E731
+    name, plan, option = get("name"), get("plan"), get("option")
+    low = _DIV_NAME.sub("divd", name).lower()
+    if plan and not re.search(r"\b(direct|regular)\b", low):
+        name += " - " + (plan if re.search(r"\bplan\b", plan, re.I) else plan + " Plan")
+    if option and not re.search(r"growth|idcw|dividend|bonus|payout", low):
+        name += " - " + option
+    return name
+
+
 def parse_nav_text(text: str):
     """Parse an AMFI NAV text file (NAVAll.txt or NAV history report).
 
@@ -71,8 +83,12 @@ def parse_nav_text(text: str):
                 for i, h in enumerate(heads):
                     if "scheme code" in h:
                         cols["code"] = i
-                    elif "scheme name" in h:
+                    elif "scheme name" in h or h == "nav name":
                         cols["name"] = i
+                    elif h == "plan":
+                        cols["plan"] = i
+                    elif h == "option":
+                        cols["option"] = i
                     elif "net asset value" in h:
                         cols["nav"] = i
                     elif h == "date" or h.endswith(" date") or h == "nav date":
@@ -108,7 +124,7 @@ def parse_nav_text(text: str):
             continue
         yield {
             "code": code,
-            "name": re.sub(r"\s+", " ", parts[cols["name"]]).strip() if "name" in cols else "",
+            "name": _with_plan_option(parts, cols),
             "amc": amc,
             "category": category,
             "type": stype,
@@ -128,10 +144,9 @@ SUB_ORDER = {
     "Equity": ["large cap", "large & mid", "large and mid", "mid cap", "small cap", "multi cap",
                "flexi cap", "focused", "value", "contra", "dividend yield", "elss",
                "sectoral", "thematic"],
-    "Debt": ["overnight", "liquid", "ultra short", "low duration", "money market",
-             "short duration", "medium duration", "medium to long", "long duration",
-             "dynamic bond", "corporate bond", "credit risk", "banking and psu", "banking & psu",
-             "gilt fund with 10", "gilt", "floater", "sectoral debt"],
+    "Debt": ["overnight", "liquid", "ultra short to short", "ultra short", "low duration", "money market",
+             "short term", "medium term", "medium to long", "long term", "dynamic", "corporate bond",
+             "credit risk", "banking", "10-year", "gilt", "floating", "sectoral"],
     "Hybrid": ["conservative", "balanced hybrid", "aggressive", "dynamic asset", "balanced advantage",
                "multi asset", "arbitrage", "equity savings"],
 }
@@ -151,6 +166,58 @@ def split_category(category: str) -> tuple[str, str]:
     else:
         g, s = c, c
     return g.strip(), s.strip()
+
+
+_CANON_SUB = {
+    "Equity Scheme": [("elss", "ELSS (Tax Saver)"), ("sectoral", "Sectoral / Thematic Fund"),
+                      ("thematic", "Sectoral / Thematic Fund"), ("large & mid", "Large & Mid Cap Fund"),
+                      ("large and mid", "Large & Mid Cap Fund")],
+    "Debt Scheme": [("overnight", "Overnight Fund"), ("liquid", "Liquid Fund"),
+                    ("money market", "Money Market Fund"), ("ultra short to short", "Ultra Short to Short Term Fund"),
+                    ("ultra short", "Ultra Short Term Fund"), ("medium to long", "Medium to Long Term Fund"),
+                    ("medium", "Medium Term Fund"), ("low duration", "Low Duration Fund"),
+                    ("long", "Long Term Fund"), ("short", "Short Term Fund"), ("dynamic", "Dynamic Term Fund"),
+                    ("corporate bond", "Corporate Bond Fund"), ("credit risk", "Credit Risk Fund"),
+                    ("banking", "Banking and PSU Debt Fund"), ("10", "10-year Constant Maturity Gilt Fund"),
+                    ("gilt", "Gilt Fund"), ("float", "Floating Interest Rates Fund"),
+                    ("sectoral", "Sectoral Debt Fund")],
+    "Hybrid Scheme": [("balanced advantage", "Balanced Advantage / Dynamic Asset Allocation"),
+                      ("dynamic asset", "Balanced Advantage / Dynamic Asset Allocation"),
+                      ("multi asset", "Multi Asset Allocation Fund"), ("equity savings", "Equity Savings Fund"),
+                      ("arbitrage", "Arbitrage Fund"), ("conservative", "Conservative Hybrid Fund"),
+                      ("aggressive", "Aggressive Hybrid Fund"), ("balanced hybrid", "Balanced Hybrid Fund")],
+    "Solution Oriented Scheme": [("retire", "Retirement Fund"), ("child", "Children’s Fund")],
+}
+
+
+def canon_category(category: str) -> str:
+    """One name for each category, whether AMFI's file uses the old or the new category names."""
+    g, s = split_category(category)
+    gl = re.sub(r"[^a-z/ ]", "", g.lower()).strip()
+    if gl.startswith("equity scheme"):
+        g = "Equity Scheme"
+    elif gl.startswith("debt scheme") or gl.startswith("income/debt"):
+        g = "Debt Scheme"
+    elif gl.startswith("hybrid scheme"):
+        g = "Hybrid Scheme"
+    elif gl.startswith("solution oriented"):
+        g = "Solution Oriented Scheme"
+    elif gl.startswith("children"):
+        g, s = "Solution Oriented Scheme", "Children’s Fund"
+    elif gl.startswith("index fund"):
+        g, s = "Other Scheme", "Index Funds"
+    elif gl.startswith("fund of funds") and "domestic" in gl:
+        g, s = "Other Scheme", "FoF Domestic"
+    elif "overseas" in gl and "fund of funds" in gl:
+        g, s = "Other Scheme", "FoF Overseas"
+    else:
+        return category
+    sl = s.lower()
+    for key, name in _CANON_SUB.get(g, []):
+        if key in sl:
+            s = name
+            break
+    return f"{g} - {s}"
 
 
 def group_of(category: str) -> str:
@@ -238,8 +305,13 @@ _PLAN_TOKENS = re.compile(
     r"accumulation|fund\s*-\s*$)\b", re.I)
 
 
+# Fund and index names that contain "dividend" without being a dividend (IDCW) option.
+_DIV_NAME = re.compile(r"dividend(?=\s+(yield|opportunit|leader|aristocrat|quality|point))", re.I)
+
+
 def plan_of(name: str, group: str) -> str | None:
     """'R' regular, 'D' direct, 'E' single-plan ETF; None if not a growth option we show."""
+    name = _DIV_NAME.sub("divd", name)
     if group == "ETFs":
         if re.search(r"idcw|dividend|payout", name, re.I):
             return None

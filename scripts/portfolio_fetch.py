@@ -67,7 +67,10 @@ def month_in(text: str) -> str | None:
 
     Month names win over plain numbers, because upload folders like '/2026-11/'
     often hold last month's file."""
-    s = unquote(text).lower().replace("_", " ").replace("-", " ").replace("%20", " ")
+    text = unquote(text)
+    if len(re.findall(r"_20(?=[a-z\d_-])", text, re.I)) >= 4:       # "axis_20liquid_20fund_20-_2031_20october_202025"
+        text = re.sub(r"_20(?=\D|\d\d(?:_20|\d\d|$|\D))", " ", text)
+    s = text.lower().replace("_", " ").replace("-", " ").replace("%20", " ")
     s = re.sub(r"\s+", " ", s)
 
     today = dt.date.today()
@@ -93,6 +96,16 @@ def month_in(text: str) -> str | None:
     return None
 
 
+def month_guess(name: str) -> str | None:
+    """'..._30th_Nov_21254.xls': a month-end without a year is the latest such month. The date inside the file decides later."""
+    m = re.search(r"(?<!\d)(28|29|30|31)(?:st|nd|rd|th)? ?" + MON_RE + r"(?![a-z])", re.sub(r"[_\-.]+", " ", name.lower()))
+    if not m:
+        return None
+    y, em = map(int, expected_month().split("-"))
+    mm = MONTHS.index(m.group(2)[:3]) + 1
+    return f"{y if mm <= em else y - 1:04d}-{mm:02d}"
+
+
 def pick(cands: list[tuple[str, str]], amc: dict) -> dict[str, list[str]]:
     """Group usable portfolio links by month. cands: [(url, link text)]."""
     exc = re.compile(CFG["exclude_default"] + ("|" + amc["exclude"] if amc.get("exclude") else ""), re.I)
@@ -101,14 +114,14 @@ def pick(cands: list[tuple[str, str]], amc: dict) -> dict[str, list[str]]:
     for url, text in cands:
         blob = unquote(url) + " " + text
         fname = unquote(url).split("?")[0].rsplit("/", 1)[-1]
-        if exc.search(fname + (" " + text if not text.startswith("~") else "")):   # "~" = nearby words, not a real label
+        if exc.search(re.sub(r"[_\s]+", " ", fname + (" " + text if not text.startswith("~") else ""))):   # "~" = nearby words, not a real label
             continue
         if inc and not inc.search(blob):
             continue
         if not inc and not re.search(r"portfolio|monthly|disclosure|holding", blob, re.I):
             continue
-        m = month_in(fname) or month_in(text) or month_in(url)
-        if not m:
+        m = month_in(fname) or month_in(text) or month_guess(fname) or month_in(url)
+        if not m or m > expected_month():        # a month that has not ended has no month-end portfolio
             continue
         lst = by_month.setdefault(m, [])
         if url not in lst:
@@ -146,17 +159,25 @@ async () => {
 
 
 # File links inside page data (JSON, scripts, HTML), with the words just before them as the label.
-URL_IN_TEXT = re.compile(r"""(?:https?:)?[/\w.%][^"'<>\\\s|]*?(?:[^"'<>\\|]{0,160}?)\.(?:xlsx|xlsm|xlsb|xls|zip)(?:\?[^"'<>\\\s|)]{0,300})?(?=["'<\\#&\s|)]|$)""", re.I)
+EXT_IN_TEXT = re.compile(r"\.(?:xlsx|xlsm|xlsb|xls|zip)(?=[\"'<\\?#&\s|)]|$)", re.I)
+STOP_LEFT = set("\"'<>|()\n\t`=,;")
 
 
 def links_in_text(body: str, base: str) -> list[tuple[str, str]]:
     t = body.replace("\\/", "/").replace("\\u002F", "/").replace("\\u0026", "&").replace("&amp;", "&").replace('\\"', '"')
     out = []
-    for m in URL_IN_TEXT.finditer(t):
-        u = m.group(0).strip()
-        if len(u) > 420 or "\n" in u:
+    for m in EXT_IN_TEXT.finditer(t):
+        a = m.start()
+        while a > 0 and m.start() - a < 400 and t[a - 1] not in STOP_LEFT:      # walk back to where the link begins
+            a -= 1
+        q = re.match(r"\?[^\"'<>\s|)\\]{1,600}", t[m.end():m.end() + 600])
+        end = m.end() + (q.end() if q else 0)
+        u = t[a:end].strip()
+        h = max(u.rfind("https://"), u.rfind("http://"))
+        u = u[h:] if h > 0 else u
+        if len(u) < 8 or ("/" not in u):
             continue
-        around = t[max(0, m.start() - 220): m.start()] + " " + t[m.end(): m.end() + 160]
+        around = t[max(0, a - 220): a] + " " + t[end: end + 160]
         label = re.sub(r"[{}\[\]\"',:<>/=]+", " ", re.sub(r"https?:\S+", " ", around))
         out.append((urljoin(base, u), "~" + re.sub(r"\s+", " ", label)[-300:]))
     return out

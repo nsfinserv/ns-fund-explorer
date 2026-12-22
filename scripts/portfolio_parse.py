@@ -343,6 +343,40 @@ def key_values(rows, start: int, end: int) -> dict:
     return kv
 
 
+# SEBI potential risk class (PRC). A debt scheme's official description says it in words, for example
+# "... relatively high interest rate risk and moderate credit risk" = B-III. Some files print the class itself.
+_LV = r"(relatively\s+low|relatively\s+high|low|moderate|medium|high)"
+PRC_WORDS = re.compile(_LV + r"\s+interest\s+rate\s+risk\s*(?:and|&|,|with)\s*(?:a\s+)?" + _LV + r"\s+credit\s+risk", re.I)
+PRC_WORDS2 = re.compile(_LV + r"\s+credit\s+risk\s*(?:and|&|,|with)\s*(?:a\s+)?" + _LV + r"\s+interest\s+rate\s+risk", re.I)
+PRC_CODE = re.compile(r"^\W*(?:class\s*)?([ABC])\s*[-\u2013 ]\s*(I{1,3})\W*$")
+
+
+def _level(w: str) -> int:
+    w = w.lower()
+    return 0 if "low" in w else 2 if "high" in w else 1
+
+
+def prc_of(rows) -> str | None:
+    """The class, only when everything the rows say about it agrees."""
+    said, codes = set(), set()
+    for r in rows:
+        for c in r:
+            if not isinstance(c, str) or len(c) < 3:
+                continue
+            t = txt(c)
+            for m in PRC_WORDS.finditer(t):
+                said.add("ABC"[_level(m.group(2))] + "-" + "I" * (_level(m.group(1)) + 1))
+            for m in PRC_WORDS2.finditer(t):
+                said.add("ABC"[_level(m.group(1))] + "-" + "I" * (_level(m.group(2)) + 1))
+            m = PRC_CODE.match(t)
+            if m:
+                codes.add(m.group(1) + "-" + m.group(2))
+    if len(said) == 1:
+        one = next(iter(said))
+        return one if not codes or one in codes else None
+    return next(iter(codes)) if not said and len(codes) == 1 else None
+
+
 def parse_sheet(sheet: str, rows) -> list[dict]:
     heads = []
     for i, r in enumerate(rows):
@@ -371,6 +405,10 @@ def parse_sheet(sheet: str, rows) -> list[dict]:
         out.append({"name": name, "date": date.isoformat() if date else None, "sheet": sheet,
                     "rows": hold, "sum": round(total, 2), "kv": key_values(rows, h, max(h + 1, kv_end)),
                     "shorts": shorts})
+        above = prc_of(rows[max(0, h - 14): h])
+        prc = above or (prc_of(rows) if len(blocks) == 1 else None)
+        if prc:
+            out[-1]["prc"] = prc
     return out
 
 

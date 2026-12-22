@@ -223,7 +223,7 @@ def backfill(start: dt.date, minutes: float):
     con = open_store()
     # which fund houses are done for each 90-day piece (a new key, so pieces from the old
     # all-fund-house download, which AMFI no longer answers, are fetched again)
-    done_mf: dict[str, list[str]] = meta_get(con, "history_mf", {})
+    done_mf: dict[str, list[str]] = meta_get(con, "history_mf2", {})
     all_mf = {i for i, _ in amc_list()}
     t0 = time.time()
     deadline = t0 + minutes * 60
@@ -245,7 +245,7 @@ def backfill(start: dt.date, minutes: float):
         n, done, failed = fetch_range(con, frm, to, codes, skip=have, deadline=deadline)
         if to < today - dt.timedelta(days=20):   # recent pieces are fetched again next run
             done_mf[key] = sorted(have | done)
-        meta_set(con, "history_mf", done_mf)
+        meta_set(con, "history_mf2", done_mf)
         con.commit()
         log(f"history {frm}..{to}: {n} NAVs from {len(done)} fund houses"
             + (f"; {len(failed)} to retry: {', '.join(failed[:3])}" if failed else ""))
