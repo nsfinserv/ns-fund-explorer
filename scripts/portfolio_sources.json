@@ -118,13 +118,27 @@
    "mf_id": "91",
    "name": "Carnelian Mutual Fund",
    "slug": "carnelian",
-   "url": "https://carnelianmf.com/statutory-disclosures"
+   "url": "https://carnelianmf.com/statutory-disclosures",
+   "include": "monthly[ _]portfolio",
+   "rev": 1
   },
   {
    "mf_id": "84",
    "name": "Choice Mutual Fund",
    "slug": "choice",
-   "url": "https://choicemf.com/disclosures/monthly-portfolio"
+   "url": "https://choicemf.com/disclosures/monthly-portfolio",
+   "steps": [
+    {
+     "wait": 4000
+    },
+    {
+     "catch": "p[aria-label=Download]",
+     "label": "monthly portfolio {Month} {YYYY}",
+     "max": 30
+    }
+   ],
+   "include": "^file:",
+   "rev": 1
   },
   {
    "mf_id": "6",
@@ -142,7 +156,22 @@
    "mf_id": "27",
    "name": "Franklin Templeton Mutual Fund",
    "slug": "franklin-templeton",
-   "url": "https://www.franklintempletonindia.com/investor/reports?firstFilter-12"
+   "url": "https://www.franklintempletonindia.com/reports",
+   "steps": [
+    {
+     "wait": 4000
+    },
+    {
+     "css_click": "button.nav-link:has-text('Monthly Portfolio Disclosure')",
+     "wait": 3500
+    },
+    {
+     "pages": "nothing-to-click",
+     "max": 1
+    }
+   ],
+   "include": "/download/en-in/monthly-portfolio-dsclr/",
+   "rev": 1
   },
   {
    "mf_id": "63",
