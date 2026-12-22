@@ -29,7 +29,7 @@ RAW_DIR = ROOT / "data" / "raw" / "portfolios"
 INBOX = ROOT / "portfolios" / "inbox"
 STORE = ROOT / "data" / "store" / "portfolios"
 
-PARSER = "v3"            # change this when the reader is improved: every saved file is then read again
+PARSER = "v4"            # change this when the reader is improved: every saved file is then read again
 EXCEL = (".xlsx", ".xlsm", ".xls", ".xlsb", ".ods")
 
 # ------------------------------------------------------------------ reading cells
@@ -333,6 +333,11 @@ def classify(section: str, name: str, sec: str, isin: str) -> str:
         return "cash"
     if isin.startswith("INF"):
         return "mf"
+    if section != "deriv" and (re.match(r"IN\d", isin) or (not isin.startswith("INE") and re.search(
+            r"\bg-?sec\b|\bgoi\b|\bsdl\b|\bsgs\b|t-?bills?\b|treasury bill|\bgovt\.? (bond|stock|sec)|government of india", nl))):
+        return "gsec"                   # ISINs of central and state government securities have a digit after "IN"
+    if re.match(r"mf units|units? of .*(fund|etf)", nl):
+        return "mf"
     if section in ("deriv", "arb", "feq", "reit", "mf", "gold", "cash", "gsec", "mm", "debt"):
         if section in ("debt", "mm") and re.search(r"sovereign", sl):
             return "gsec"
@@ -499,6 +504,18 @@ def parse_sheet(sheet: str, rows) -> list[dict]:
         prc = above or (prc_of(rows) if len(blocks) == 1 else None)
         if prc:
             out[-1]["prc"] = prc
+    # a separate table of futures sold against the shares the fund holds (it does not add up to 100% itself)
+    main = None
+    for x in out:
+        if x["ok"]:
+            main = x
+        elif main:
+            neg = [[q[0], q[5]] for q in x["rows"] if (q[5] or 0) < 0]
+            held = {q[0].lower() for q in main["rows"] if q[7] in ("eq", "arb")}
+            hit = [q for q in neg if q[0].lower() in held]
+            if hit and not main["shorts"]:
+                k = 100.0 if sum(-q[1] for q in hit) < 1.5 else 1.0
+                main["shorts"] = [[n, w * k] for n, w in hit]
     return out
 
 
