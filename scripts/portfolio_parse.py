@@ -29,7 +29,7 @@ RAW_DIR = ROOT / "data" / "raw" / "portfolios"
 INBOX = ROOT / "portfolios" / "inbox"
 STORE = ROOT / "data" / "store" / "portfolios"
 
-PARSER = "v7"            # change this when the reader is improved: every saved file is then read again
+PARSER = "v8"            # change this when the reader is improved: every saved file is then read again
 EXCEL = (".xlsx", ".xlsm", ".xls", ".xlsb", ".ods")
 
 # ------------------------------------------------------------------ reading cells
@@ -353,7 +353,11 @@ def classify(section: str, name: str, sec: str, isin: str) -> str:
         return "cash"
     if isin.startswith("INF"):
         return "mf"
-    if section != "deriv" and (re.match(r"IN\d", isin) or (not isin.startswith("INE") and re.search(
+    if section not in ("deriv", "arb") and re.match(r"IN[E9]", isin) and len(isin) == 12:
+        kind = {"01": "eq", "07": "debt", "08": "debt", "15": "debt", "14": "mm", "16": "mm", "23": "reit", "25": "reit"}.get(isin[7:9])
+        if kind:                        # the ISIN itself says what the paper is
+            return kind
+    if section != "deriv" and (re.match(r"IN[0-8]", isin) or (not isin.startswith("INE") and re.search(
             r"\bg-?sec\b|\bgoi\b|\bsdl\b|\bsgs\b|t-?bills?\b|treasury bill|\bgovt\.? (bond|stock|sec)|government of india", nl))):
         return "gsec"                   # ISINs of central and state government securities have a digit after "IN"
     if re.match(r"mf units|units? of .*(fund|etf)", nl):
@@ -366,7 +370,7 @@ def classify(section: str, name: str, sec: str, isin: str) -> str:
         return "gsec"
     if re.search(r"\b(crisil|icra|care|ind|fitch|brickwork|acuite|infomerics)\b|a1\+|\baaa\b|\baa\b", sl):
         return "debt"
-    if isin.startswith("IN") and len(isin) == 12 and isin[6:8] in ("16", "14"):
+    if isin.startswith("IN") and len(isin) == 12 and isin[7:9] in ("16", "14"):
         return "mm"                     # CD (16) / CP (14) ISIN pattern
     if isin and not isin.startswith("IN"):
         return "feq"
@@ -604,6 +608,11 @@ def name_month(src: str) -> str | None:
     return month_in(src) or month_guess(src)
 
 
+def month_end(d: str) -> bool:
+    x = dt.date.fromisoformat(d)
+    return (x + dt.timedelta(days=4)).month != x.month
+
+
 def months_between(a: str, b: str) -> int:
     return abs((int(a[:4]) - int(b[:4])) * 12 + int(a[5:7]) - int(b[5:7]))
 
@@ -643,6 +652,9 @@ def parse_all() -> int:
                     x["v"] = PARSER
                     groups.setdefault(m, []).append(x)
                 for m, part in sorted(groups.items()):
+                    part = [x for x in part if not x.get("date") or month_end(x["date"])]      # no mid-month or weekly lists
+                    if not part:
+                        continue
                     if not real_month(m) or months_between(m, mdir.name) > 2:
                         print(f"[parse] {amc_dir.name} {mdir.name}: {len(part)} old schemes dated {m} left out")
                         continue

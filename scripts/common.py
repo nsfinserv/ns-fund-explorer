@@ -152,11 +152,11 @@ SUB_ORDER = {
 }
 
 _DEBT_LIKE = re.compile(r"gilt|\bsdl\b|bond|g-?sec|crisil|ibx|liquid|1d rate|overnight|money market|"
-                        r"\bpsu\b|t-?bill|target maturity|debt|corporate|treasury|cpse bond|bharat bond|"
+                        r"\bpsu\b(?=.*(sdl|aaa|20\d\d))|t-?bill|target maturity|debt|corporate|treasury|cpse bond|bharat bond|"
                         r"\bgsec\b|state development", re.I)
-_GOLD_LIKE = re.compile(r"gold|silver|commodit", re.I)
+_GOLD_LIKE = re.compile(r"gold|silver|commodit(?!ies\b.*index)", re.I)
 _INTL_LIKE = re.compile(r"nasdaq|s&p|\bus\b|u\.s\.|hang seng|global|world|international|overseas|nyse|"
-                        r"msci|china|japan|taiwan|europe|emerging|asia|fang", re.I)
+                        r"msci(?! india)|china|japan|taiwan|europe|emerging|asia|fang", re.I)
 
 
 def split_category(category: str) -> tuple[str, str]:
