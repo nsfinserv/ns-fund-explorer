@@ -27,7 +27,9 @@ unpack)
   openssl pkeyutl -decrypt -inkey "$W/key.pem" -pkeyopt rsa_padding_mode:oaep -in "$W/branch/key.enc" -out "$W/k.bin"
   cat "$W"/branch/data.tgz.enc.* | openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$W/k.bin" | tar -xz -C "$W/data"
   rm -f "$W/k.bin"
-  python3 "$HERE/scripts/own_files.py" add "$W/data/data"      # needs OWN_KEY; stops here without it, so nothing is lost
+  # RK's own files: the job adds them when the repository has the OWN_KEY secret. If not, OWN_KEY is needed here;
+  # without it this stops, so the page never loses them.
+  [ -f "$W/data/data/own-added" ] || python3 "$HERE/scripts/own_files.py" add "$W/data/data"
   python3 "$HERE/scripts/pack_page.py" "$W/data/data" "$HERE/page"
   python3 - "$W/data/data" <<'PY'
 import collections, json, sys

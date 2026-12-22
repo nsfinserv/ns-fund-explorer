@@ -101,6 +101,15 @@ jobs:
       - name: Build the analysis data
         run: python scripts/build_data.py
 
+      - name: Add the portfolio files RK downloaded himself
+        env:
+          OWN_KEY: ${{ secrets.OWN_KEY }}          # without it the files are added later, by whoever has the key
+        run: |
+          mkdir -p site/check && cp data/store/marketcap.json site/check/
+          if [ -n "$OWN_KEY" ] && [ -f kept/own-files.enc ]; then
+            python scripts/own_files.py add site/data && touch site/data/own-added
+          fi
+
       - name: Keep what is needed to check the result
         if: ${{ inputs.debug }}
         run: |
