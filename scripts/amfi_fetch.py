@@ -26,7 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
-from common import (RAW, amfi_date, meta_get, meta_set, num_day, open_store, parse_nav_text,  # noqa: E402
+from common import (RAW, amc_key, amfi_date, complete_names, day_num, meta_get, meta_set, num_day, open_store, parse_nav_text,  # noqa: E402
                     store_put, write_json, read_json, group_of, plan_of)
 
 WWW = "https://www.amfiindia.com"
@@ -153,6 +153,8 @@ def fetch_latest():
         if "open" not in (r["type"] or "open").lower():
             continue
         schemes.append({**r, "date": r["date"].isoformat()})
+    fixed = complete_names(schemes)
+    log(f"plan or option filled in for {len(fixed)} schemes: " + "; ".join(sorted(fixed))[:3000])
     if len(schemes) < 500:
         raise SystemExit(f"Latest NAV file looked wrong ({len(schemes)} open-ended schemes). Stopping.")
     write_json(RAW / "latest.json", schemes)
@@ -217,10 +219,53 @@ def fetch_range(con, frm: dt.date, to: dt.date, codes: set[int], skip: set[str] 
     return total, done, failed
 
 
+def fill_new(con, schemes, codes: set[int], start: dt.date, deadline: float):
+    """Older NAVs of funds that joined the list after their fund house's history had been fetched."""
+    filled = set(meta_get(con, "filled_codes", []))
+    today = dt.date.today()
+    old = {r[0] for r in con.execute("SELECT DISTINCT code FROM nav WHERE d < ?", (day_num(today - dt.timedelta(days=60)),))}
+    house = {amc_key(n): i for i, n in amc_list()}
+    want: dict[str, set[int]] = {}
+    for s in schemes:
+        c = int(s["code"])
+        if c in codes and c not in old and c not in filled and (today - dt.date.fromisoformat(s["date"])).days <= 30:
+            mf = house.get(amc_key(s["amc"]))
+            if mf:
+                want.setdefault(mf, set()).add(c)
+    log(f"new funds: {sum(map(len, want.values()))} schemes of {len(want)} fund houses need older NAVs")
+
+    def one(item):
+        mf, cs = item
+        out, end, empty = [], today, 0
+        while end > start and empty < 2:                    # newest first, until the funds did not exist yet
+            if time.time() > deadline:
+                raise TimeoutError("out of time")
+            frm = max(start, end - dt.timedelta(days=89))
+            got = [(r["code"], r["date"], r["nav"]) for r in parse_nav_text(download_history(frm, end, mf)) if r["code"] in cs]
+            empty = 0 if got else empty + 1
+            out += got
+            end = frm - dt.timedelta(days=1)
+        return out
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        futs = {ex.submit(one, it): it for it in want.items()}
+        for fu in as_completed(futs):
+            mf, cs = futs[fu]
+            try:
+                n = store_put(con, fu.result())
+                filled |= cs
+                meta_set(con, "filled_codes", sorted(filled))
+                con.commit()
+                log(f"new funds of fund house {mf}: {n} NAVs for {len(cs)} schemes")
+            except Exception as e:  # noqa: BLE001
+                log(f"new funds of fund house {mf}: failed, next run tries again ({str(e)[:80]})")
+
+
 def backfill(start: dt.date, minutes: float):
     schemes = read_json(RAW / "latest.json") or fetch_latest()
     codes = universe_codes(schemes)
     con = open_store()
+    fill_new(con, schemes, codes, start, time.time() + minutes * 60)
     # which fund houses are done for each 90-day piece (a new key, so pieces from the old
     # all-fund-house download, which AMFI no longer answers, are fetched again)
     done_mf: dict[str, list[str]] = meta_get(con, "history_mf2", {})

@@ -2,7 +2,7 @@
 # Refresh the data of RK's private "NS fund tools" page. Used by the scheduled task, in four steps:
 #   scripts/refresh_page.sh start    make a one-time key, start the data job on GitHub
 #   scripts/refresh_page.sh wait     wait up to 9 minutes; prints DONE, RUNNING or FAILED (call again while RUNNING)
-#   scripts/refresh_page.sh unpack   fetch the locked data, open it with the one-time key, check it, write ./page/data
+#   scripts/refresh_page.sh unpack   fetch the locked data, open it with the one-time key, add RK's own files (OWN_KEY=...), check it, write ./page/data
 #   scripts/refresh_page.sh clean    delete the one-time key
 set -euo pipefail
 R=repos/nsfinserv/ns-fund-explorer; HERE="$(cd "$(dirname "$0")/.." && pwd)"; W="${TMPDIR:-/tmp}/ns-refresh"
@@ -27,6 +27,7 @@ unpack)
   openssl pkeyutl -decrypt -inkey "$W/key.pem" -pkeyopt rsa_padding_mode:oaep -in "$W/branch/key.enc" -out "$W/k.bin"
   cat "$W"/branch/data.tgz.enc.* | openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$W/k.bin" | tar -xz -C "$W/data"
   rm -f "$W/k.bin"
+  python3 "$HERE/scripts/own_files.py" add "$W/data/data"      # needs OWN_KEY; stops here without it, so nothing is lost
   python3 "$HERE/scripts/pack_page.py" "$W/data/data" "$HERE/page"
   python3 - "$W/data/data" <<'PY'
 import collections, json, sys

@@ -220,6 +220,50 @@ def canon_category(category: str) -> str:
     return f"{g} - {s}"
 
 
+_SEG_NOTE = re.compile(r"\s*\([^()]*segregated portfolios?[^()]*\)", re.I)       # "(Existing Number of Segregated Portfolios - 2)" is only a remark
+_OPTION_WORD = re.compile(r"growth|idcw|idwc|dividend|bonus|payout|reinvest|income distribution|quarterly|monthly|weekly|daily|annual|"
+                          r"unclaimed|segregat|redemption|maturity|\bgr\b|cumulative|discontinued", re.I)
+
+
+def complete_names(schemes: list[dict]) -> list[str]:
+    """AMFI leaves the Plan and Option columns empty for some funds. Say what they are where it is certain:
+
+    * a plan without an option, and no reinvestment ISIN: the growth option
+    * only the bare fund name, on exactly two lines with today's NAV and no reinvestment ISIN: these are the growth
+      options of the direct and the regular plan. Both hold the same portfolio and the direct plan costs less, so the
+      lower NAV is the regular plan. With equal NAVs, or any other number of lines, nothing is assumed.
+    """
+    def no_reinvest(s):
+        return len((s.get("isin2") or "").strip()) != 12
+
+    changed = []
+    newest = max((s["date"] for s in schemes), default="")
+    bare = {}
+    for s in schemes:
+        s["name"] = _SEG_NOTE.sub("", s["name"])
+        plan = re.search(r"\b(direct|regular)\b", s["name"], re.I)
+        if group_of(s["category"]) == "ETFs" or _OPTION_WORD.search(_DIV_NAME.sub("divd", s["name"])) or not no_reinvest(s):
+            continue
+        if plan:
+            s["name"] += " - Growth"
+            changed.append(s["name"])
+        elif s["date"] == newest:
+            bare.setdefault((s["amc"], s["category"], s["name"].strip().lower()), []).append(s)
+    for two in bare.values():
+        two.sort(key=lambda s: s["nav"])
+        if len(two) == 2 and two[0]["nav"] < two[1]["nav"]:
+            two[0]["name"] += " - Regular Plan - Growth"
+            two[1]["name"] += " - Direct Plan - Growth"
+            changed.append(two[0]["name"])
+        elif len(two) == 1:                             # AMFI names the direct growth line in full and only this one not
+            base = two[0]["name"].strip().lower()
+            named = [x for x in schemes if x["amc"] == two[0]["amc"] and x["name"].lower().startswith(base + " - ") and _GROWTH.search(x["name"])]
+            if len(named) == 1 and _DIRECT.search(named[0]["name"]) and named[0]["date"] == newest and two[0]["nav"] < named[0]["nav"]:
+                two[0]["name"] += " - Regular Plan - Growth"
+                changed.append(two[0]["name"])
+    return changed
+
+
 def group_of(category: str) -> str:
     g, s = split_category(category)
     gl, sl = g.lower(), s.lower()
